@@ -33,3 +33,30 @@ This confirms live reuse for those records, not a complete device inventory
 or removal of existing duplicates. Jelly Roll was reused at 05:20, then
 created at 05:24 after track purges and reconnection; the log does not
 establish whether its former artist record survived firmware reindexing.
+
+## Names kept per connection; empty names (2026-11-14)
+
+`zune_forge_artist` read every artist's Name on every call, so an album step
+with A album artists cost about A² reads. Counted on an in-memory device:
+500 artists already present cost 251,000 transactions (250,000 Name reads),
+500 new ones 126,750.
+
+The names now live in a per-connection index (`src/hd/hd_artist_index.h`),
+shared with the HD artist identity calls:
+
+- Every call still lists the artist handles (one transaction). A changed set,
+  such as an Unknown Artist the HD made by itself, reads every Name again.
+- libzune adds the artists it creates, after reading the new Name back.
+- `zune_artist_index_invalidate` (inline `artist_index_drop` in files the
+  single-file tests build without album.c) drops it after anything that may
+  let the firmware create or change artists by itself (uploads, deletes,
+  re-index, finalize, renames, the sync session bracket, HD catalog sessions,
+  uncertain writes) and frees it when the device is released. A new artist
+  whose Name reads back empty is not added; the index is read again instead.
+- A failed or cancelled read keeps nothing and refuses creation, as before.
+- A Name read back empty is skipped: it cannot match a nonempty name. It used
+  to fail every lookup on the device. An undecodable Name still refuses.
+
+After: 1,500 and 2,500 transactions. The lowest matching handle still wins.
+A rename in place of another artist is only seen after an invalidation.
+Gate: `bash tests/run-artist-index.sh` (28 checks, ASan/UBSan, counts above).

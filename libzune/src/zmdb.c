@@ -17,6 +17,7 @@
  */
 
 #include "zune_internal.h"
+#include "zmdb.h"
 
 /* ---- Schema type constants (upper byte of atom_id) ---- */
 #define SCHEMA_MUSIC          0x01
@@ -170,6 +171,29 @@ static const uint8_t *zmdb_find_record(const ZMDBState *st, uint32_t atom_id,
     return st->data + st->index[lo].record_offset;
 }
 
+/* ---- Firmware placeholder names ---- */
+
+/* The Zune HD stores its own "unknown" artist, genre and album name as a
+ * key: sixteen spaces and this braced GUID. MTP shows the words instead
+ * ("Unknown Artist", "Unknown Genre", "Unknown Album"); report the same
+ * words so both views agree and the HD's untagged songs match a library's
+ * Unknown Artist. Any other text, another GUID included, is kept verbatim. */
+static const char zmdb_unknown_key[] = "{09316835-3188-481c-a359-0f8d2a937ac8}";
+
+static char *zmdb_placeholder(char *text, int schema) {
+    const char *word = schema == SCHEMA_ARTIST ? "Unknown Artist"
+        : schema == SCHEMA_GENRE ? "Unknown Genre"
+        : schema == SCHEMA_ALBUM ? "Unknown Album" : NULL;
+    if (!text || !word) return text;
+    const char *p = text;
+    while (*p == ' ') p++;
+    if (strcasecmp(p, zmdb_unknown_key)) return text;
+    char *copy = strdup(word);
+    if (!copy) return text;
+    free(text);
+    return copy;
+}
+
 /* ---- Resolve string reference ---- */
 
 static char *zmdb_resolve_string(ZMDBState *st, uint32_t atom_id) {
@@ -186,18 +210,18 @@ static char *zmdb_resolve_string(ZMDBState *st, uint32_t atom_id) {
         if (rec_size > 8) return read_utf8(rec + 8, rec_size - 8);
         break;
     case SCHEMA_GENRE:
-        if (rec_size > 1) return read_utf8(rec + 1, rec_size - 1);
+        if (rec_size > 1) return zmdb_placeholder(read_utf8(rec + 1, rec_size - 1), schema);
         break;
     case SCHEMA_ARTIST: {
         int es = st->is_hd ? ENTRY_SIZE_ARTIST_HD : ENTRY_SIZE_ARTIST_CLASSIC;
         if (rec_size > (uint32_t)es)
-            return read_utf8(rec + es, rec_size - es);
+            return zmdb_placeholder(read_utf8(rec + es, rec_size - es), schema);
         break;
     }
     case SCHEMA_ALBUM: {
         int es = st->is_hd ? ENTRY_SIZE_ALBUM_HD : ENTRY_SIZE_ALBUM_CLASSIC;
         if (rec_size > (uint32_t)es)
-            return read_utf8(rec + es, rec_size - es);
+            return zmdb_placeholder(read_utf8(rec + es, rec_size - es), schema);
         break;
     }
     }
@@ -481,7 +505,7 @@ static int zmdb_parse_album(ZMDBState *st, const uint8_t *rec, uint32_t rec_size
     out->album_id = atom_id;
     out->artist   = zmdb_resolve_string(st, artist_ref);
     out->title    = (rec_size > (uint32_t)es)
-        ? read_utf8(rec + es, rec_size - es)
+        ? zmdb_placeholder(read_utf8(rec + es, rec_size - es), SCHEMA_ALBUM)
         : strdup("Unknown Album");
     out->year     = 0;
 
@@ -507,7 +531,7 @@ static int zmdb_parse_artist(ZMDBState *st, const uint8_t *rec, uint32_t rec_siz
 
     out->artist_id = atom_id;
     out->name = (rec_size > (uint32_t)es)
-        ? read_utf8(rec + es, rec_size - es)
+        ? zmdb_placeholder(read_utf8(rec + es, rec_size - es), SCHEMA_ARTIST)
         : strdup("Unknown Artist");
 
     /* Skip empty/root entries */
@@ -599,13 +623,6 @@ static void zmdb_discover(ZMDBState *st, const uint8_t *data, size_t data_len,
  * outside itself yields an error and no partial library, never a silently
  * shortened one. The index is validated in full here (every record offset
  * and size), so later lookups cannot leave the payload. */
-
-/* Fixed capacities of a full scan (larger libraries are truncated). */
-enum {
-    ZMDB_MAX_TRACKS = 10000, ZMDB_MAX_VIDEOS = 1000, ZMDB_MAX_PHOTOS = 5000,
-    ZMDB_MAX_ALBUMS = 2000, ZMDB_MAX_ARTISTS = 2000, ZMDB_MAX_PLAYLISTS = 200,
-    ZMDB_MAX_PHOTO_ALBUMS = 100
-};
 
 static int zmdb_fail(ZMDBState *st, const char *tag, const char *why) {
     ZLOG(ZUNE_CHATTER_SCREAM, tag, "%s", why);
@@ -745,6 +762,21 @@ static uint32_t zmdb_desc_atom(const ZMDBState *st, const ZMDBDescriptor *d, siz
     return zune_le32(st->data + d->data_offset + i * d->entry_size);
 }
 
+/* Room for every item descriptor idx (-1: none) can yield. Each entry yields
+ * at most one item, so arrays this size never cut a library short. A
+ * descriptor listing more than a ZMDB can hold fails the scan (index freed). */
+static int zmdb_capacity(ZMDBState *st, int idx, const char *tag, size_t *out) {
+    *out = idx < 0 ? 0 : st->descs[idx].entry_count;
+    if (*out > ZMDB_MAX_ENTRIES)
+        return zmdb_fail(st, tag, "a media descriptor lists more entries than a ZMDB can hold");
+    return 0;
+}
+
+/* Zeroed room for count items (at least one, so a used array is never NULL). */
+static void *zmdb_array(size_t count, size_t size) {
+    return calloc(count ? count : 1, size);
+}
+
 /* ---- Main parser ---- */
 
 static ZuneLibrary *zmdb_parse(const uint8_t *data, size_t data_len) {
@@ -763,6 +795,20 @@ static ZuneLibrary *zmdb_parse(const uint8_t *data, size_t data_len) {
         }
     }
 
+    /* Room for every entry of the walked descriptors (HD videos are skipped
+     * below), so no library is cut short. */
+    size_t tracks = 0, videos = 0, photos = 0;
+    for (int m = 0; desc_map[m].desc_idx >= 0; m++) {
+        int schema = desc_map[m].schema;
+        size_t *room = schema == SCHEMA_MUSIC ? &tracks
+            : schema == SCHEMA_VIDEO ? &videos : &photos;
+        if (schema == SCHEMA_VIDEO && st.is_hd) continue;
+        size_t n = 0;
+        if (zmdb_capacity(&st, desc_map[m].desc_idx, "libzune-zmdb", &n) < 0)
+            return NULL;
+        *room += n;
+    }
+
     /* Allocate result */
     ZuneLibrary *lib = calloc(1, sizeof(ZuneLibrary));
     if (!lib) {
@@ -770,12 +816,9 @@ static ZuneLibrary *zmdb_parse(const uint8_t *data, size_t data_len) {
         return NULL;
     }
 
-    /* Pre-allocate arrays (we'll realloc down later) */
-    const int max_tracks = ZMDB_MAX_TRACKS, max_videos = ZMDB_MAX_VIDEOS,
-              max_photos = ZMDB_MAX_PHOTOS;
-    lib->tracks = calloc(max_tracks, sizeof(ZuneTrack));
-    lib->videos = calloc(max_videos, sizeof(ZuneVideoFile));
-    lib->photos = calloc(max_photos, sizeof(ZunePhotoFile));
+    lib->tracks = zmdb_array(tracks, sizeof(ZuneTrack));
+    lib->videos = zmdb_array(videos, sizeof(ZuneVideoFile));
+    lib->photos = zmdb_array(photos, sizeof(ZunePhotoFile));
 
     if (!lib->tracks || !lib->videos || !lib->photos) {
         free(lib->tracks); free(lib->videos); free(lib->photos);
@@ -797,13 +840,12 @@ static ZuneLibrary *zmdb_parse(const uint8_t *data, size_t data_len) {
             const uint8_t *rec = zmdb_find_record(&st, atom_id, &rec_size);
             if (!rec) continue;
 
+            /* Each array has room for every entry of its descriptor. */
             switch (schema) {
             case SCHEMA_MUSIC:
-                if (lib->track_count < max_tracks) {
-                    if (zmdb_parse_track(&st, rec, rec_size, atom_id,
-                                          &lib->tracks[lib->track_count]) == 0)
-                        lib->track_count++;
-                }
+                if (zmdb_parse_track(&st, rec, rec_size, atom_id,
+                                      &lib->tracks[lib->track_count]) == 0)
+                    lib->track_count++;
                 break;
             case SCHEMA_VIDEO:
                 /* HD video records have a different (larger, variable) layout
@@ -811,18 +853,14 @@ static ZuneLibrary *zmdb_parse(const uint8_t *data, size_t data_len) {
                  * misreads offset +38 on HD and tags everything as "Other".
                  * Skip on HD; AppState falls back to live MTP reads. */
                 if (st.is_hd) break;
-                if (lib->video_count < max_videos) {
-                    if (zmdb_parse_video(&st, rec, rec_size, atom_id,
-                                          &lib->videos[lib->video_count]) == 0)
-                        lib->video_count++;
-                }
+                if (zmdb_parse_video(&st, rec, rec_size, atom_id,
+                                      &lib->videos[lib->video_count]) == 0)
+                    lib->video_count++;
                 break;
             case SCHEMA_PICTURE:
-                if (lib->photo_count < max_photos) {
-                    if (zmdb_parse_picture(&st, rec, rec_size, atom_id,
-                                            &lib->photos[lib->photo_count]) == 0)
-                        lib->photo_count++;
-                }
+                if (zmdb_parse_picture(&st, rec, rec_size, atom_id,
+                                        &lib->photos[lib->photo_count]) == 0)
+                    lib->photo_count++;
                 break;
             }
         }
@@ -893,9 +931,20 @@ static int zmdb_full_preflight(ZMDBState *st, const uint8_t *data, size_t data_l
     return 0;
 }
 
-/* The library and its fixed-capacity arrays. NULL (index freed) when out of
- * memory. */
-static ZuneDBLibrary *zmdb_alloc_library(ZMDBState *st) {
+/* The library, with room in each array for every entry its descriptor lists
+ * (each entry yields at most one item), so no library is cut short. NULL
+ * (index freed) when a descriptor lists more than a ZMDB can hold or memory
+ * runs out. Playlist records are not decoded: that array stays empty. */
+static ZuneDBLibrary *zmdb_alloc_library(ZMDBState *st, const ZMDBDiscovered *disc) {
+    size_t tracks, videos, photos, albums, artists, photo_albums;
+    if (zmdb_capacity(st, disc->music, "zunedb", &tracks) < 0 ||
+        zmdb_capacity(st, st->is_hd ? -1 : disc->video, "zunedb", &videos) < 0 ||
+        zmdb_capacity(st, disc->photo, "zunedb", &photos) < 0 ||
+        zmdb_capacity(st, disc->album, "zunedb", &albums) < 0 ||
+        zmdb_capacity(st, disc->artist, "zunedb", &artists) < 0 ||
+        zmdb_capacity(st, disc->photo_album, "zunedb", &photo_albums) < 0)
+        return NULL;
+
     /* Allocate library */
     ZuneDBLibrary *lib = calloc(1, sizeof(ZuneDBLibrary));
     if (!lib) {
@@ -904,17 +953,16 @@ static ZuneDBLibrary *zmdb_alloc_library(ZMDBState *st) {
     }
     lib->is_hd = st->is_hd;
 
-    /* Pre-allocate arrays */
-    lib->tracks       = calloc(ZMDB_MAX_TRACKS, sizeof(ZuneTrack));
-    lib->videos       = calloc(ZMDB_MAX_VIDEOS, sizeof(ZuneVideoFile));
-    lib->photos       = calloc(ZMDB_MAX_PHOTOS, sizeof(ZunePhotoFile));
-    lib->albums       = calloc(ZMDB_MAX_ALBUMS, sizeof(ZuneDBAlbum));
-    lib->artists      = calloc(ZMDB_MAX_ARTISTS, sizeof(ZuneDBArtist));
-    lib->playlists    = calloc(ZMDB_MAX_PLAYLISTS, sizeof(ZunePlaylist));
-    lib->photo_albums = calloc(ZMDB_MAX_PHOTO_ALBUMS, sizeof(ZuneDBPhotoAlbum));
+    lib->tracks       = zmdb_array(tracks, sizeof(ZuneTrack));
+    lib->videos       = zmdb_array(videos, sizeof(ZuneVideoFile));
+    lib->photos       = zmdb_array(photos, sizeof(ZunePhotoFile));
+    lib->albums       = zmdb_array(albums, sizeof(ZuneDBAlbum));
+    lib->artists      = zmdb_array(artists, sizeof(ZuneDBArtist));
+    lib->playlists    = zmdb_array(0, sizeof(ZunePlaylist));
+    lib->photo_albums = zmdb_array(photo_albums, sizeof(ZuneDBPhotoAlbum));
 
-    if (!lib->tracks || !lib->videos || !lib->photos) {
-        /* Critical arrays failed */
+    if (!lib->tracks || !lib->videos || !lib->photos || !lib->albums ||
+        !lib->artists || !lib->playlists || !lib->photo_albums) {
         free(lib->tracks); free(lib->videos); free(lib->photos);
         free(lib->albums); free(lib->artists); free(lib->playlists);
         free(lib->photo_albums);
@@ -926,13 +974,14 @@ static ZuneDBLibrary *zmdb_alloc_library(ZMDBState *st) {
     return lib;
 }
 
-/* Parse every record of each media descriptor into the library's arrays. */
+/* Parse every record of each media descriptor into the library's arrays,
+ * which zmdb_alloc_library sized for every entry. */
 static void zmdb_parse_media(ZMDBState *st, const ZMDBDiscovered *disc, ZuneDBLibrary *lib) {
     /* Helper: iterate a validated descriptor and parse each entry */
-    #define PARSE_DESC(desc_idx, schema_id, parse_fn, array, count, max) \
-        if ((desc_idx) >= 0 && (array)) { \
+    #define PARSE_DESC(desc_idx, schema_id, parse_fn, array, count) \
+        if ((desc_idx) >= 0) { \
             const ZMDBDescriptor *_d = &st->descs[(desc_idx)]; \
-            for (size_t _i = 0; _i < _d->entry_count && (count) < (max); _i++) { \
+            for (size_t _i = 0; _i < _d->entry_count; _i++) { \
                 uint32_t _aid = zmdb_desc_atom(st, _d, _i); \
                 if (((_aid >> 24) & 0xFF) != (schema_id)) continue; \
                 uint32_t _rsz = 0; \
@@ -943,17 +992,17 @@ static void zmdb_parse_media(ZMDBState *st, const ZMDBDiscovered *disc, ZuneDBLi
             } \
         }
 
-    PARSE_DESC(disc->music, SCHEMA_MUSIC, zmdb_parse_track, lib->tracks, lib->track_count, ZMDB_MAX_TRACKS);
+    PARSE_DESC(disc->music, SCHEMA_MUSIC, zmdb_parse_track, lib->tracks, lib->track_count);
     /* HD video records have a different layout than Classic's 40-byte
      * fixed records; zmdb_parse_video would misread them and tag every
      * video as "Other". Skip on HD — AppState falls back to live MTP reads. */
     if (!st->is_hd) {
-        PARSE_DESC(disc->video, SCHEMA_VIDEO, zmdb_parse_video, lib->videos, lib->video_count, ZMDB_MAX_VIDEOS);
+        PARSE_DESC(disc->video, SCHEMA_VIDEO, zmdb_parse_video, lib->videos, lib->video_count);
     }
-    PARSE_DESC(disc->photo, SCHEMA_PICTURE, zmdb_parse_picture, lib->photos, lib->photo_count, ZMDB_MAX_PHOTOS);
-    PARSE_DESC(disc->album, SCHEMA_ALBUM, zmdb_parse_album, lib->albums, lib->album_count, ZMDB_MAX_ALBUMS);
-    PARSE_DESC(disc->artist, SCHEMA_ARTIST, zmdb_parse_artist, lib->artists, lib->artist_count, ZMDB_MAX_ARTISTS);
-    PARSE_DESC(disc->photo_album, SCHEMA_PHOTOALBUM, zmdb_parse_photo_album, lib->photo_albums, lib->photo_album_count, ZMDB_MAX_PHOTO_ALBUMS);
+    PARSE_DESC(disc->photo, SCHEMA_PICTURE, zmdb_parse_picture, lib->photos, lib->photo_count);
+    PARSE_DESC(disc->album, SCHEMA_ALBUM, zmdb_parse_album, lib->albums, lib->album_count);
+    PARSE_DESC(disc->artist, SCHEMA_ARTIST, zmdb_parse_artist, lib->artists, lib->artist_count);
+    PARSE_DESC(disc->photo_album, SCHEMA_PHOTOALBUM, zmdb_parse_photo_album, lib->photo_albums, lib->photo_album_count);
 
     #undef PARSE_DESC
 }
@@ -981,7 +1030,7 @@ static ZuneDBLibrary *zmdb_parse_full(const uint8_t *data, size_t data_len) {
     ZMDBDiscovered disc;
     if (zmdb_full_preflight(&st, data, data_len, &disc) < 0)
         return NULL;
-    ZuneDBLibrary *lib = zmdb_alloc_library(&st);
+    ZuneDBLibrary *lib = zmdb_alloc_library(&st, &disc);
     if (!lib)
         return NULL;
     zmdb_parse_media(&st, &disc, lib);

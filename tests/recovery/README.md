@@ -13,7 +13,12 @@ and completion-correlation checks.
 
 Music/photo markers are atomic JSON records containing media kind, intended
 identity, device serial, pre-existing media IDs, a request token and returned
-object ID when available. A failed send stops the batch and retains its marker.
+object ID when available. A send that may have left an object (libzune: an
+unanswered creation, or a partial object it could not remove, whose handle the
+worker reads from its error) stops the batch and retains its marker. Since
+November 14 a song libzune reports with nothing left on the Zune (a refusal,
+a dead connection after removal, a clean cancel) leaves no marker; see
+`tests/music-sync/README.md`.
 New syncs cannot overwrite unresolved recovery. Only explicit dismissal or
 confirmed, token-correlated exact deletion clears it.
 

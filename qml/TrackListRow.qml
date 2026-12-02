@@ -133,6 +133,7 @@ Rectangle {
             trackNumberReliable: row.track.trackNumberReliable !== false,
             discNumberReliable: row.track.discNumberReliable !== false,
             durationMs: row.track.durationMs || 0,
+            filesize: row.track.filesize || 0,
             itemId: row.track.itemId || 0,
             libraryId: row.track.libraryId !== undefined ? row.track.libraryId : -1
         }]

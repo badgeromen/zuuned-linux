@@ -61,7 +61,7 @@ try {
         else linkArgs.push(arg);
     }
     if (!replacedMain) throw new Error('Could not identify the app main object');
-    for (const name of ['zune_get_family','zune_get_serial','zune_is_aborted','zune_clear_abort','zune_hd_art_serve','zune_hd_art_ensure_artist','zune_forge_artist','zune_get_albums','zune_get_albums_checked','zune_free_albums','zune_forge_album','zune_rewire_album','zune_link_artist','zune_brand','zune_autopsy','zune_sever']) linkArgs.push('-Wl,--wrap=' + name);
+    for (const name of ['zune_get_family','zune_get_serial','zune_is_aborted','zune_clear_abort','zune_hd_art_serve','zune_hd_art_serve_with','zune_hd_art_ensure_artist','zune_hd_art_inspect_artist','zune_hd_art_enroll_artist','zune_hd_art_reindex','zune_forge_artist','zune_get_albums','zune_get_albums_checked','zune_free_albums','zune_forge_album','zune_rewire_album','zune_get_item_refs','zune_link_artist','zune_brand','zune_autopsy','zune_sever','zune_get_orphan_tracks','zune_hd_art_list_artists','zune_hd_art_free_artists','zune_hd_art_replace_plan_many','zune_hd_art_replace_run_many','zune_hd_art_read_plan','zune_hd_art_free_plan','zune_infiltrate','zune_free_scan','zune_grab_thumb']) linkArgs.push('-Wl,--wrap=' + name);
     command(link[0], linkArgs);
     const env = { ...process.env, HD_WORKER_TEST_ROOT: root,
         XDG_CONFIG_HOME: join(root, 'config'), XDG_DATA_HOME: join(root, 'data'),

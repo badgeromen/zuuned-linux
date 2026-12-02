@@ -1,4 +1,5 @@
 #include <QDir>
+#include <QCryptographicHash>
 #include <QGuiApplication>
 #include <QLockFile>
 #include <QQmlApplicationEngine>
@@ -26,7 +27,10 @@
 #include "DeviceWorker.h"
 #include "diagnostics/DiagnosticsService.h"
 #include "diagnostics/SessionLog.h"
+#include "sync/SleepInhibitor.h"
 #include "sync/SyncEngine.h"
+#include "update/UpdateLogic.h"
+#include "update/UpdateRelaunch.h"
 
 int main(int argc, char *argv[]) {
     // Safe release identification: no GUI, scanner, USB or settings startup.
@@ -34,6 +38,21 @@ int main(int argc, char *argv[]) {
         std::printf("Zuuned %s\n", ZuunedBuild::version);
         return 0;
     }
+    // Qt's OpenSSL hash backend loads/unloads the default provider for each
+    // temporary hash. OpenSSL #33002 documents a race with concurrent X.509
+    // decoding. Retain one initialized Qt hash (and therefore its provider
+    // reference) until after all workers and QApplication have been destroyed.
+    // This uses Qt's configured backend, without changing TLS verification or
+    // introducing a separate libcrypto runtime dependency.
+    QCryptographicHash cryptoProviderLifetime(QCryptographicHash::Sha256);
+    if (cryptoProviderLifetime.result().size() != 32) {
+        std::fprintf(stderr, "[zuuned] Cryptographic backend initialization failed.\n");
+        return 1;
+    }
+    // libgcrypt (libzune's MTPZ, update signatures) initializes once, here,
+    // before any worker thread can race to do it.
+    if (!Zuuned::Update::ensureCrypto())
+        std::fprintf(stderr, "[zuuned] libgcrypt initialization failed.\n");
     // Capture native C/Qt startup errors, including failures before a window
     // exists. The guard outlives the engine/application and their workers.
     QCoreApplication::setApplicationName(QStringLiteral("Zuuned"));
@@ -46,6 +65,19 @@ int main(int argc, char *argv[]) {
     struct LogLifetime {
         ~LogLifetime() { Zuuned::Diagnostics::SessionLog::instance().stop(); }
     } logLifetime;
+    // An installed update restarts into the new AppImage only after
+    // everything declared below (window, workers, device thread, the
+    // single-instance lock) has been torn down. It runs while the log still
+    // captures, so its result is logged, and hands the new process the
+    // stderr this one started with, not the capture pipe.
+    struct RelaunchAfterExit {
+        ~RelaunchAfterExit() {
+            Zuuned::Update::relaunchIfRequested(Zuuned::Diagnostics::SessionLog::instance().originalStderr());
+        }
+    } relaunchAfterExit;
+    // A restart after an update waits for the old process to let go.
+    const bool afterUpdate = qEnvironmentVariable("ZUUNED_AFTER_UPDATE") == QLatin1String("1");
+    qunsetenv("ZUUNED_AFTER_UPDATE");
     // File/folder pickers belong to the desktop, including its chosen theme.
     // Native installs may supply their own Qt integration; otherwise prefer
     // the desktop portal. AppRun pins the matching bundled portal plugin so
@@ -95,12 +127,18 @@ int main(int argc, char *argv[]) {
     QLockFile instanceLock(
         (runDir.isEmpty() ? QDir::tempPath() : runDir) + "/zuuned"
         + qEnvironmentVariable("ZUUNED_LOCK_SUFFIX") + ".lock");
-    if (!instanceLock.tryLock(0)) {
+    if (!instanceLock.tryLock(afterUpdate ? 30000 : 0)) {
         fprintf(stderr, "[zuuned] another instance is already running — "
                         "this one is bowing out\n");
         return 0;
     }
+    // Retag/transcode temporaries a killed run left behind (only those
+    // whose process is gone).
+    if (const int stale = SyncEngine::sweepStaleTemps())
+        fprintf(stderr, "[sync] removed %d stale temporary audio file%s\n", stale, stale == 1 ? "" : "s");
 
+    // Declared before the QML engine so it outlives the sync engine.
+    SleepInhibitor sleepInhibitor;
     QQmlApplicationEngine engine;
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [] {
         ArtworkHttp::beginShutdown();
@@ -134,6 +172,7 @@ int main(int argc, char *argv[]) {
     if (device && sync) {
         DeviceWorker *worker = device->worker();
         sync->attachDevice(device, worker);
+        sync->attachSleepInhibitor(&sleepInhibitor);
         QObject::connect(sync, &SyncEngine::workerInspectPodcasts,
                          worker, &DeviceWorker::doInspectPodcasts, Qt::QueuedConnection);
         QObject::connect(worker, &DeviceWorker::podcastsInspected,
@@ -164,12 +203,27 @@ int main(int argc, char *argv[]) {
                          worker, &DeviceWorker::doSendTrack, Qt::QueuedConnection);
         QObject::connect(sync, &SyncEngine::workerForgeAlbums,
                          worker, &DeviceWorker::doForgeAlbums, Qt::QueuedConnection);
+        QObject::connect(sync, &SyncEngine::workerOpenVault,
+                         worker, &DeviceWorker::doOpenVault, Qt::QueuedConnection);
+        QObject::connect(sync, &SyncEngine::workerFindOrphanTracks,
+                         worker, &DeviceWorker::doFindOrphanTracks, Qt::QueuedConnection);
+        QObject::connect(worker, &DeviceWorker::orphanTracksFound, sync, &SyncEngine::onOrphanTracksFound);
         QObject::connect(worker, &DeviceWorker::sendProgress, sync, &SyncEngine::onSendProgress);
         QObject::connect(worker, &DeviceWorker::sendDone, sync, &SyncEngine::onSendDone);
         QObject::connect(worker, &DeviceWorker::forgeProgress, sync, &SyncEngine::onForgeProgress);
         QObject::connect(worker, &DeviceWorker::forgeBatchDone, sync, &SyncEngine::onForgeBatchDone);
         QObject::connect(worker, &DeviceWorker::hdArtworkProgress, sync, &SyncEngine::onHdArtworkProgress);
         QObject::connect(worker, &DeviceWorker::hdArtworkDone, sync, &SyncEngine::onHdArtworkDone);
+        QObject::connect(sync, &SyncEngine::workerListHdArtists,
+                         worker, &DeviceWorker::doListHdArtists, Qt::QueuedConnection);
+        QObject::connect(worker, &DeviceWorker::hdArtistsListed, sync, &SyncEngine::onHdArtistsListed);
+        QObject::connect(sync, &SyncEngine::workerPlanHdArtistRepairs,
+                         worker, &DeviceWorker::doPlanHdArtistRepairs, Qt::QueuedConnection);
+        QObject::connect(worker, &DeviceWorker::hdArtistRepairsPlanned, sync, &SyncEngine::onHdArtistRepairsPlanned);
+        QObject::connect(sync, &SyncEngine::workerReadHdAlbumCovers,
+                         worker, &DeviceWorker::doReadHdAlbumCovers, Qt::QueuedConnection);
+        QObject::connect(worker, &DeviceWorker::hdAlbumCoversRead, sync, &SyncEngine::onHdAlbumCoversRead);
+        QObject::connect(worker, &DeviceWorker::hdArtistRepaired, sync, &SyncEngine::onHdArtistRepaired);
         // Phase 6: video sends (after the album forge)
         QObject::connect(sync, &SyncEngine::workerSendVideo,
                          worker, &DeviceWorker::doSendVideo, Qt::QueuedConnection);

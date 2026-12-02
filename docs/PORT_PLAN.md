@@ -1,5 +1,43 @@
 # ZuunedLinux Port Plan
 
+**2026-10-21 HD sync progress:** ordinary music sync exposes correlated artist,
+phase and distinct-image ACK counts inside the existing Zune island. Libzune
+notifies after successful READY even before HTTP requests. No separate artwork
+queue, fake delivery count or timeout change. See [HD_NOW_PLAYING_ART.md](HD_NOW_PLAYING_ART.md) and libzune `docs/HD_ARTWORK_API.md` for lifecycle,
+hardware evidence and cached-artist limits.
+
+**2026-10-21 HD portrait fallback:** unmatched artists can reuse the library's
+original portrait. MusicBrainz-linked Deezer portraits supplement Fanart choices.
+Both integrate with ordinary music sync and preserve manual choices. Automatic
+biography fetching is planned separately; it is not implemented yet. See
+[HD_NOW_PLAYING_ART.md](HD_NOW_PLAYING_ART.md).
+
+**2026-10-21 HD picture menu:** Customize → Zune HD now previews the discovered
+photos and stages background/thumbnail/gallery selections through shared Apply.
+70 QML, 69 native Customize and 45 discovery checks pass, with rendered OpenGL
+review. Existing artist refresh follows the user's remove/re-add finding; this
+menu performs no USB writes and does not add automatic artist deletion.
+
+**2026-10-21 automatic HD artwork candidate:** private
+`feature/hd-artwork-automatic` branches add default-on native discovery and
+artwork preparation and delivery inside normal music sync. The user rejected
+separate artwork rows/actions; those are removed, including saved legacy rows. Manual choices stay protected; downloads are bounded and
+cached. Prepared snapshots, cancellation and device correlation are preserved.
+Existing nonzero catalog identities are reused. Unbound artists require durable
+journaling, guarded enrollment and checked indexing, with exact-identity
+recovery. Artwork-only attempts perform no media reupload or deletion, but do not reliably
+refresh existing firmware caches; see the manual refresh workflow above.
+Integrated worker coverage passes 60 checks; 25 music UI and 13 QML queue
+checks also pass. Other gates include 45 discovery, 115 enrollment,
+87 catalog API and 294 network checks. Hardware Adele received a background
+after enrollment, indexing and a later connection; Billie Eilish received none
+in the enrollment or subsequent session and its original binding was restored.
+The production GUI Artist L test prepared eight assets and reached READY, but
+the HD requested none. Its original binding was restored. Final object inventory
+and music links are unchanged. General cache refresh and successful older-artist
+GUI delivery remain open gates, not completed phases. Main branches remain unchanged. See
+[HD_NOW_PLAYING_ART.md](HD_NOW_PLAYING_ART.md) for the current boundary.
+
 **2026-10-19 HD artwork integration:** the user accepted visible biography after
 the manual deletion/restart experiment; background, gallery and thumbnail have
 separate transport evidence. The private branch now adds a public libzune C API,

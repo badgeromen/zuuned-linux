@@ -33,6 +33,8 @@ public:
     QVariantMap albumDetails(const QString &mbid, QString *error = nullptr) const;
     QVariantMap artistDetails(const QString &provider, const QString &id,
                               QString *error = nullptr) const;
+    // Exact resolved artist only, with original provider URLs for HD preparation.
+    QVariantMap hdArtistArtwork(const QString &name, const QVariantMap &context = {}) const;
     QStringList fanartArtistUrls(const QString &mbid, QString *error = nullptr) const;
     // Explicit browsing can include multiple same-name artists. An empty or
     // failed sibling must not turn available portraits into an error state.

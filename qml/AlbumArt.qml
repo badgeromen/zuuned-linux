@@ -24,7 +24,7 @@ Item {
 
     readonly property string artUrl: local
         ? (album.length > 0
-           ? (LibraryService.artPaths[LibraryService.artKey(artist, album)] || "")
+           ? (void LibraryService.artRevision, LibraryService.albumArtUrl(artist, album))
            : "")
         : (itemId > 0 ? (DeviceService.artPaths[String(itemId)] || "") : "")
 

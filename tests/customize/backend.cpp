@@ -2,8 +2,10 @@
 // run-backend.mjs supplies isolated XDG roots before this process starts.
 #include "LibraryService.h"
 #include "artwork/HdArtistArtStore.h"
+#include "artwork/HdArtistArtDiscovery.h"
 #include "DevicePlaylistState.h"
 #include "library/AlbumArtService.h"
+#include "library/ArtworkHttp.h"
 #include "library/ArtistImageService.h"
 #include "library/OnlineAlbumArtService.h"
 #include "library/LibraryDb.h"
@@ -12,6 +14,11 @@
 #include "sync/SyncEngine.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QElapsedTimer>
+#include <QJsonDocument>
+#include <QSettings>
+#include <QScopeGuard>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -115,7 +122,16 @@ int main(int argc, char **argv) {
     const auto copyPlaylist = db.createPlaylist(QStringLiteral("Copy occurrences"), copyOccurrences);
     if (copyPlaylist <= 0 || !saveImage(root + QStringLiteral("/gvfs/share/cover.jpg"), qRgb(80, 90, 100))) return 2;
 
+    // This fixture validates manual Apply, not live provider discovery. Keep
+    // unrelated HD fetches offline; dedicated HD discovery tests cover defaults.
+    QSettings().setValue("hdArtistArtAutomatic", false);
     LibraryService service;
+    // This executable bypasses production main(). Mirror its terminal shutdown
+    // before destroying services/QCoreApplication, including on early return.
+    const auto finishWorkers = qScopeGuard([] {
+        ArtworkHttp::beginShutdown();
+        QThreadPool::globalInstance()->waitForDone();
+    });
     auto *copyModel = qobject_cast<LocalTrackModel *>(service.tracksModel());
     check(copyModel && copyModel->rows().size() == 4 && copyModel->rowCount() == 3
         && service.trackCount() == 3, "production library counts verified copies once while retaining all source rows");
@@ -448,6 +464,21 @@ int main(int argc, char **argv) {
     const auto hdBeforePortrait = service.customizeContext("artist", {{"name", "Matched owner"}});
     const QVariantMap hdDraft{{"expectedRevision", ""}, {"background", selectedPath},
         {"gallery", QVariantList{selectedPath}}, {"biography", "A fixture biography."}};
+    // A first manual HD set takes over the automatic set's catalog and
+    // picture IDs, which the HD may already know (found on disk, not only in
+    // memory).
+    QString seedError;
+    const auto seeded = HdArtistArtStore::prepare(data + "/automatic-seed", hdDraft, {}, &seedError);
+    {
+        const auto seedRoot = data + "/hd-artist-art-auto/indexes";
+        QDir().mkpath(seedRoot);
+        const auto indexName = QCryptographicHash::hash(QByteArray("matched owner"), QCryptographicHash::Sha256).toHex();
+        QFile index(seedRoot + '/' + QString::fromLatin1(indexName) + ".json");
+        check(seedError.isEmpty() && !seeded.isEmpty() && index.open(QIODevice::WriteOnly),
+              "automatic HD set saved before the first manual edit");
+        index.write(QJsonDocument::fromVariant(QVariantMap{{"key", "earlier"}, {"manifest", seeded}}).toJson());
+        index.close();
+    }
     apply({{"kind", "artist"}, {"name", "Matched owner"}},
           {{"identityMode", "keep"}, {"hdArtChanged", true}, {"hdArtistArt", hdDraft}}, true, [&] {
         QString error;
@@ -458,6 +489,154 @@ int main(int argc, char **argv) {
             && row().albumartist == "Matched owner";
     }, "HD artist Apply saves prepared originals and roles without changing desktop artwork or names");
     const auto savedHd = service.hdArtistArtwork("Matched owner");
+    check(savedHd.value("catalogGuid") == seeded.value("catalogGuid")
+          && savedHd.value("thumbnail").toMap().value("id") == seeded.value("thumbnail").toMap().value("id")
+          && savedHd.value("gallery").toList().value(0).toMap().value("id")
+             == seeded.value("gallery").toList().value(0).toMap().value("id")
+          && savedHd.value("revision") != seeded.value("revision"),
+          "a first manual HD edit keeps the automatic set's catalog and picture IDs");
+    {
+        const auto before = service.customizeContext("artist", {{"name", "Matched owner"}});
+        check(before.value("hdArtistArt").toMap() == savedHd
+            && before.value("hdArtistArtAutomatic").toMap().isEmpty()
+            && before.value("hdArtistArtDiscoveryStatus") == "disabled",
+            "Customize distinguishes authoritative manual HD revision from automatic previews");
+        QVariantList responses;
+        const auto previewConnection = QObject::connect(&service, &LibraryService::hdArtistArtworkPreviewReady,
+            [&](const QString &token, const QString &artist, const QVariantMap &manifest, const QString &status) {
+                responses.append(QVariantMap{{"token", token}, {"artist", artist}, {"manifest", manifest}, {"status", status}});
+            });
+        service.requestHdArtistArtworkPreview("disabled-sheet", "Matched owner");
+        check(responses.size() == 1 && responses.last().toMap().value("status") == "disabled",
+            "opening HD preview respects disabled discovery without provider work");
+
+        // Seed a complete immutable automatic cache entry. The real service
+        // must validate/read it off-thread without contacting any provider.
+        QString autoError;
+        auto automatic = HdArtistArtStore::prepare(data + "/automatic-fixture", hdDraft, {}, &autoError);
+        automatic["automatic"] = true;
+        auto evidence = before.value("musicIdentity").toMap();
+        QStringList albums;
+        for (const auto &value : service.albumsList()) {
+            const auto album = value.toMap();
+            if (album.value("artArtist").toString().compare("Matched owner", Qt::CaseInsensitive) == 0)
+                albums.append(album.value("artAlbum").toString());
+        }
+        albums.removeDuplicates(); albums.sort(Qt::CaseInsensitive);
+        evidence["_libraryAlbums"] = albums;
+        const auto *portraitService = service.findChild<ArtistImageService *>();
+        const QFileInfo portrait(portraitService ? portraitService->cachedPath("Matched owner") : QString());
+        if (portrait.isAbsolute() && portrait.isFile() && !portrait.isSymLink()) {
+            evidence["_localArtistPortrait"] = portrait.absoluteFilePath();
+            evidence["_localArtistPortraitRevision"] = QString::number(portrait.size())
+                + ':' + QString::number(portrait.lastModified().toMSecsSinceEpoch());
+        }
+        const auto autoRoot = data + "/hd-artist-art-auto/indexes";
+        QDir().mkpath(autoRoot);
+        const auto indexName = QCryptographicHash::hash(QByteArray("matched owner"), QCryptographicHash::Sha256).toHex();
+        QFile index(autoRoot + '/' + QString::fromLatin1(indexName) + ".json");
+        check(autoError.isEmpty() && !automatic.value("revision").toString().isEmpty()
+            && index.open(QIODevice::WriteOnly), "complete offline automatic HD preview cache prepared");
+        index.write(QJsonDocument::fromVariant(QVariantMap{
+            {"key", HdArtistArtDiscovery::fingerprint("Matched owner", evidence)}, {"manifest", automatic}}).toJson());
+        index.close();
+        service.requestHdArtistArtworkPreview("old-sheet", "Matched owner", true);
+        service.requestHdArtistArtworkPreview("new-sheet", "Other owner");
+        QElapsedTimer waiting; waiting.start();
+        auto *discovery = service.findChild<HdArtistArtDiscovery *>();
+        while (discovery && discovery->cached("Matched owner").isEmpty() && waiting.elapsed() < 5000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        bool stalePublished = false;
+        for (const auto &value : responses) {
+            const auto response = value.toMap();
+            stalePublished |= response.value("token") == "old-sheet" && response.value("status") == "ready";
+        }
+        check(discovery && !discovery->cached("Matched owner").isEmpty() && !stalePublished,
+            "late cached discovery cannot populate a replacement Customize request");
+        responses.clear();
+        service.requestHdArtistArtworkPreview("current-sheet", "Matched owner", true);
+        const auto preview = responses.isEmpty() ? QVariantMap{} : responses.last().toMap();
+        const auto after = service.customizeContext("artist", {{"name", "Matched owner"}});
+        check(preview.value("token") == "current-sheet" && preview.value("status") == "ready"
+            && preview.value("manifest").toMap().value("revision") == automatic.value("revision")
+            && after.value("hdArtistArtAutomatic").toMap().value("revision") == automatic.value("revision"),
+            "explicit preview exposes cached automatic alternatives with correlated ready state");
+        check(after.value("hdArtistArt").toMap() == savedHd && service.hdArtistArtwork("Matched owner") == savedHd
+            && after.value("musicIdentity") == before.value("musicIdentity")
+            && after.value("customArt") == before.value("customArt")
+            && !QSettings().value("hdArtistArtAutomatic").toBool(),
+            "preview never changes manual HD art, desktop art, artist identity or automatic preference");
+        service.requestHdArtistArtworkPreview({}, {});
+        const auto count = responses.size();
+        if (discovery) discovery->finished("Matched owner", automatic, "ready");
+        check(responses.size() == count, "closed Customize preview ignores later discovery notifications");
+        QObject::disconnect(previewConnection);
+    }
+    {
+        // A deliberately unsupported identity exits before provider requests.
+        // The real LibraryService must still pass its local cached portrait to
+        // the HD worker, including while automatic sync discovery stays off.
+        const QString artist = "Local fallback fixture";
+        check(db.setCollectionCustomization("artist", ArtistImageService::cacheKey(artist),
+            {{"provider", "fixture-invalid"}, {"providerId", "no-network"}}, {}),
+            "unmatched artist fixture saved without provider lookup");
+        service.setArtistCustomArt(artist, selectedPath);
+        auto *portraits = service.findChild<ArtistImageService *>();
+        QFile portrait(portraits ? portraits->cachedPath(artist) : QString());
+        check(portrait.open(QIODevice::ReadOnly), "library fallback portrait exists in production cache");
+        const auto originalBytes = portrait.readAll(); portrait.close();
+        QVariantMap fallback; QString fallbackStatus;
+        const auto connection = QObject::connect(&service, &LibraryService::hdArtistArtworkPreviewReady,
+            [&](const QString &token, const QString &name, const QVariantMap &manifest, const QString &status) {
+                if (token == "local-fallback" && name == artist && status != "discovering") {
+                    fallback = manifest; fallbackStatus = status;
+                }
+            });
+        service.requestHdArtistArtworkPreview("local-fallback", artist, true);
+        QElapsedTimer waiting; waiting.start();
+        while (fallbackStatus.isEmpty() && waiting.elapsed() < 5000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QString error;
+        check(fallbackStatus == "ready" && fallback.value("fallbackSource") == "libraryArtistImage"
+            && fallback.value("discoveryStatus") == "needsMatch"
+            && !HdArtistArtStore::readSnapshot(fallback, &error).isEmpty(),
+            "real LibraryService supplies its default portrait for unmatched HD artist preview");
+        check(fallback.value("background").toMap().value("sourceHash").toString()
+            == QString::fromLatin1(QCryptographicHash::hash(originalBytes, QCryptographicHash::Sha256).toHex())
+            && service.hdArtistArtwork(artist).isEmpty()
+            && !QSettings().value("hdArtistArtAutomatic").toBool()
+            && db.collectionCustomization("artist", ArtistImageService::cacheKey(artist)).value("identity").toMap().value("provider") == "fixture-invalid",
+            "fallback preserves library picture bytes, manual identity and disabled sync preference");
+        service.requestHdArtistArtworkPreview({}, {});
+        QObject::disconnect(connection);
+    }
+    {
+        // Untagged songs share "Unknown Artist", which the HD files under its
+        // own placeholder artist: even with a cached portrait it gets no HD
+        // pictures, no discovery and no Zune HD tab.
+        const QString artist = "Unknown Artist";
+        service.setArtistCustomArt(artist, selectedPath);
+        auto *portraits = service.findChild<ArtistImageService *>();
+        check(portraits && !portraits->cachedPath(artist).isEmpty(), "placeholder fixture has a cached portrait");
+        QVariantList responses;
+        const auto connection = QObject::connect(&service, &LibraryService::hdArtistArtworkPreviewReady,
+            [&](const QString &token, const QString &, const QVariantMap &manifest, const QString &status) {
+                responses.append(QVariantMap{{"token", token}, {"manifest", manifest}, {"status", status}});
+            });
+        service.requestHdArtistArtworkPreview("placeholder-sheet", artist, true);
+        QElapsedTimer waiting; waiting.start();
+        while (waiting.elapsed() < 300) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        const auto context = service.customizeContext("artist", {{"name", artist}});
+        check(responses.size() == 1 && responses.first().toMap().value("status") == "placeholder"
+            && responses.first().toMap().value("manifest").toMap().isEmpty(),
+            "Unknown Artist preview answers placeholder at once, without discovery or a portrait set");
+        check(context.value("hdArtistArtAvailable") == false && context.value("hdArtistArtDiscoveryStatus") == "placeholder"
+            && !service.hdArtistArtworkEnabled(artist) && service.hdArtistArtwork(artist).isEmpty()
+            && !service.hdArtistArtworkEnabled(" unknown artist "),
+            "Unknown Artist is never enabled for HD artwork and hides the Zune HD tab");
+        service.requestHdArtistArtworkPreview({}, {});
+        QObject::disconnect(connection);
+    }
     apply({{"kind", "artist"}, {"name", "Matched owner"}},
           {{"identityMode", "keep"}, {"hdArtChanged", true}, {"hdArtistArt", hdDraft}}, false, [&] {
         return service.hdArtistArtwork("Matched owner") == savedHd;

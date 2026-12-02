@@ -85,6 +85,20 @@ int main(int argc, char **argv) {
         RecoveryTestAccess::completed(engine, "request", true);
         check(!QFile::exists(path) && engine.interruptedSend().isEmpty(), "only correlated confirmed deletion clears marker");
     }
+    {
+        // A partial song libzune could not remove: the worker reads its handle
+        // from libzune's error (DeviceWorker::doSendTrack), so recovery can
+        // check that exact object instead of asking for a manual review.
+        auto unanswered = marker; unanswered.insert("itemId", 0);
+        SyncEngine engine;
+        RecoveryTestAccess::failedSend(engine, unanswered, 777);
+        QFile file(path); file.open(QIODevice::ReadOnly);
+        const auto saved = QJsonDocument::fromJson(file.readAll()).toVariant().toMap();
+        check(saved.value("itemId").toUInt() == 777 && RecoveryIdentity::refusal(saved, "device-A").isEmpty(),
+              "a leftover object's handle makes the marker eligible for exact recovery");
+        engine.dismissInterruptedSend();
+        check(!QFile::exists(path), "dismissal still clears it");
+    }
     printf("Recovery: %d checks, %d failures; no device service or USB constructed\n", count, failed);
     return failed ? 1 : 0;
 }

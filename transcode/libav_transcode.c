@@ -103,6 +103,48 @@ static const char *audio_tag(AVFormatContext *format, AVStream *stream, const ch
 /*  Audio Transcoding: any format → MP3 320kbps CBR                     */
 /* ==================================================================== */
 
+/* Every write is checked: a full disk (ENOSPC) or an I/O error must fail
+ * the conversion and remove the partial file, never hand a truncated MP3
+ * to the sync as a finished one. */
+static int write_all(FILE *fp, const void *data, size_t size)
+{
+    if (size == 0 || fwrite(data, 1, size, fp) == size) return 1;
+    fprintf(stderr, LOG_PREFIX " write failed: %s\n", strerror(errno));
+    return 0;
+}
+
+/* Flush and close, reporting either failure (data still buffered when the
+ * disk filled up only fails here). The stream is closed in every case. */
+static int finish_file(FILE *fp)
+{
+    int ok = !ferror(fp) && fflush(fp) == 0;
+    if (!ok) fprintf(stderr, LOG_PREFIX " flush failed: %s\n", strerror(errno));
+    if (fclose(fp) != 0) {
+        if (ok) fprintf(stderr, LOG_PREFIX " close failed: %s\n", strerror(errno));
+        ok = 0;
+    }
+    return ok;
+}
+
+/* A muxer write that fails (disk full, I/O error) fails the transcode. */
+static int mux_write(AVFormatContext *ofmt, AVPacket *pkt)
+{
+    int err = av_interleaved_write_frame(ofmt, pkt);
+    if (err >= 0) return 1;
+    fprintf(stderr, LOG_PREFIX " video write failed: %s\n", av_err2str(err));
+    return 0;
+}
+
+/* LAME output: negative counts are encoder errors (lost audio). */
+static int write_mp3(FILE *fp, const uint8_t *buf, int bytes)
+{
+    if (bytes < 0) {
+        fprintf(stderr, LOG_PREFIX " LAME encode error %d\n", bytes);
+        return 0;
+    }
+    return write_all(fp, buf, (size_t)bytes);
+}
+
 char *zuuned_transcode_audio(const char *input_path, const char *album_artist,
                               zuuned_progress_cb progress, void *userdata)
 {
@@ -231,14 +273,19 @@ char *zuuned_transcode_audio_with_disc(const char *input_path, const char *album
              * superframes (wmav2 decodes thousands of samples per frame)
              * overflow LAME's internal buffer in a single call
              * (assertion mf_size <= MFSIZE). */
-            for (int off = 0; off < converted; off += 4096) {
+            int written = 1;
+            for (int off = 0; off < converted && written; off += 4096) {
                 int n = converted - off;
                 if (n > 4096) n = 4096;
                 int mp3_bytes = lame_encode_buffer_interleaved(
                     lame, pcm_buf + (size_t)off * 2, n, mp3_buf, sizeof(mp3_buf));
-                if (mp3_bytes > 0) fwrite(mp3_buf, 1, mp3_bytes, fout);
+                written = write_mp3(fout, mp3_buf, mp3_bytes);
             }
             free(pcm_buf);
+            if (!written) {
+                av_packet_unref(pkt);
+                goto cleanup;   /* ret != 0 → temp unlinked, NULL returned */
+            }
 
             /* Progress callback */
             if (progress && duration > 0) {
@@ -261,14 +308,16 @@ char *zuuned_transcode_audio_with_disc(const char *input_path, const char *album
         uint8_t *out_ptr = (uint8_t *)pcm_buf;
         int converted = swr_convert(swr_ctx, &out_ptr, out_samples,
                                     (const uint8_t **)frame->extended_data, frame->nb_samples);
-        for (int off = 0; off < converted; off += 4096) {
+        int written = 1;
+        for (int off = 0; off < converted && written; off += 4096) {
             int n = converted - off;
             if (n > 4096) n = 4096;
             int mp3_bytes = lame_encode_buffer_interleaved(
                 lame, pcm_buf + (size_t)off * 2, n, mp3_buf, sizeof(mp3_buf));
-            if (mp3_bytes > 0) fwrite(mp3_buf, 1, mp3_bytes, fout);
+            written = write_mp3(fout, mp3_buf, mp3_bytes);
         }
         free(pcm_buf);
+        if (!written) goto cleanup;
     }
 
     /* Flush resampler */
@@ -279,18 +328,21 @@ char *zuuned_transcode_audio_with_disc(const char *input_path, const char *album
         if (flushed > 0) {
             int mp3_bytes = lame_encode_buffer_interleaved(
                 lame, flush_pcm, flushed, mp3_buf, sizeof(mp3_buf));
-            if (mp3_bytes > 0) fwrite(mp3_buf, 1, mp3_bytes, fout);
+            if (!write_mp3(fout, mp3_buf, mp3_bytes)) goto cleanup;
         }
     }
 
     /* Flush LAME encoder */
     {
         int final_bytes = lame_encode_flush(lame, mp3_buf, sizeof(mp3_buf));
-        if (final_bytes > 0) fwrite(mp3_buf, 1, final_bytes, fout);
+        if (!write_mp3(fout, mp3_buf, final_bytes)) goto cleanup;
     }
 
-    fclose(fout);
-    fout = NULL;
+    {
+        FILE *done = fout;
+        fout = NULL;
+        if (!finish_file(done)) goto cleanup;
+    }
 
     /* Now prepend ID3v2.3 tag with metadata from input file.
      * Strategy: write temp MP3 data to temp1, then write final file with ID3+data.
@@ -299,12 +351,17 @@ char *zuuned_transcode_audio_with_disc(const char *input_path, const char *album
         /* Read the raw MP3 we just wrote */
         FILE *raw = fopen(output_path, "rb");
         if (!raw) goto cleanup;
-        fseek(raw, 0, SEEK_END);
-        long raw_size = ftell(raw);
-        fseek(raw, 0, SEEK_SET);
-        uint8_t *raw_data = malloc(raw_size);
+        long raw_size = -1;
+        if (fseek(raw, 0, SEEK_END) == 0) raw_size = ftell(raw);
+        if (raw_size < 0 || fseek(raw, 0, SEEK_SET) != 0) { fclose(raw); goto cleanup; }
+        uint8_t *raw_data = malloc(raw_size > 0 ? (size_t)raw_size : 1);
         if (!raw_data) { fclose(raw); goto cleanup; }
-        fread(raw_data, 1, raw_size, raw);
+        if (raw_size > 0 && fread(raw_data, 1, (size_t)raw_size, raw) != (size_t)raw_size) {
+            fprintf(stderr, LOG_PREFIX " re-read of the encoded audio failed: %s\n", output_path);
+            free(raw_data);
+            fclose(raw);
+            goto cleanup;
+        }
         fclose(raw);
 
         /* Build ID3v2.3 tag with metadata from input */
@@ -360,10 +417,10 @@ char *zuuned_transcode_audio_with_disc(const char *input_path, const char *album
         hdr[7] = (tag_content >> 14) & 0x7F;
         hdr[8] = (tag_content >> 7)  & 0x7F;
         hdr[9] = tag_content & 0x7F;
-        fwrite(hdr, 1, 10, final_fp);
+        int written = write_all(final_fp, hdr, 10);
 
         /* Write text frames */
-        for (int i = 0; i < ntags; i++) {
+        for (int i = 0; i < ntags && written; i++) {
             if (!tags[i].val || !tags[i].val[0]) continue;
             uint32_t data_len = 1 + (uint32_t)strlen(tags[i].val);
             uint8_t fhdr[10];
@@ -373,19 +430,19 @@ char *zuuned_transcode_audio_with_disc(const char *input_path, const char *album
             fhdr[6] = (data_len >> 8)  & 0xFF;
             fhdr[7] = data_len & 0xFF;
             fhdr[8] = 0; fhdr[9] = 0;
-            fwrite(fhdr, 1, 10, final_fp);
             uint8_t enc = 0x00; /* ISO-8859-1 */
-            fwrite(&enc, 1, 1, final_fp);
-            fwrite(tags[i].val, 1, strlen(tags[i].val), final_fp);
+            written = write_all(final_fp, fhdr, 10)
+                && write_all(final_fp, &enc, 1)
+                && write_all(final_fp, tags[i].val, strlen(tags[i].val));
         }
 
         /* Padding */
         uint8_t zeros[1024];
         memset(zeros, 0, sizeof(zeros));
-        fwrite(zeros, 1, padding, final_fp);
+        written = written && write_all(final_fp, zeros, padding);
 
         /* Raw MP3 data */
-        fwrite(raw_data, 1, raw_size, final_fp);
+        written = written && write_all(final_fp, raw_data, (size_t)raw_size);
 
         /* ID3v1 tag */
         uint8_t v1[128];
@@ -400,10 +457,11 @@ char *zuuned_transcode_audio_with_disc(const char *input_path, const char *album
             if (t > 0 && t < 256) { v1[125] = 0; v1[126] = (uint8_t)t; }
         }
         v1[127] = 0xFF;
-        fwrite(v1, 1, 128, final_fp);
+        written = written && write_all(final_fp, v1, 128);
 
-        fclose(final_fp);
+        written = finish_file(final_fp) && written;
         free(raw_data);
+        if (!written) goto cleanup;
     }
 
     ret = 0;
@@ -1368,7 +1426,10 @@ char *zuuned_transcode_video(const char *input_path, int profile,
                     av_packet_rescale_ts(out_pkt, venc_ctx->time_base,
                                          ofmt_ctx->streams[out_video_idx]->time_base);
                     out_pkt->stream_index = out_video_idx;
-                    av_interleaved_write_frame(ofmt_ctx, out_pkt);
+                    if (!mux_write(ofmt_ctx, out_pkt)) {
+                        av_packet_unref(pkt);
+                        goto vcleanup;   /* ret != 0 → temp unlinked */
+                    }
                 }
 
                 /* Progress logging — every 1000 frames (was 100, too noisy) */
@@ -1426,7 +1487,11 @@ char *zuuned_transcode_video(const char *input_path, int profile,
                         av_packet_rescale_ts(out_pkt, aenc_ctx->time_base,
                                              ofmt_ctx->streams[out_audio_idx]->time_base);
                         out_pkt->stream_index = out_audio_idx;
-                        av_interleaved_write_frame(ofmt_ctx, out_pkt);
+                        if (!mux_write(ofmt_ctx, out_pkt)) {
+                            av_frame_free(&enc_frame);
+                            av_packet_unref(pkt);
+                            goto vcleanup;   /* ret != 0 → temp unlinked */
+                        }
                     }
                     av_frame_free(&enc_frame);
                 }
@@ -1444,7 +1509,7 @@ char *zuuned_transcode_video(const char *input_path, int profile,
         av_packet_rescale_ts(out_pkt, venc_ctx->time_base,
                              ofmt_ctx->streams[out_video_idx]->time_base);
         out_pkt->stream_index = out_video_idx;
-        av_interleaved_write_frame(ofmt_ctx, out_pkt);
+        if (!mux_write(ofmt_ctx, out_pkt)) goto vcleanup;
     }
 
     /* Flush audio encoder */
@@ -1454,11 +1519,21 @@ char *zuuned_transcode_video(const char *input_path, int profile,
             av_packet_rescale_ts(out_pkt, aenc_ctx->time_base,
                                  ofmt_ctx->streams[out_audio_idx]->time_base);
             out_pkt->stream_index = out_audio_idx;
-            av_interleaved_write_frame(ofmt_ctx, out_pkt);
+            if (!mux_write(ofmt_ctx, out_pkt)) goto vcleanup;
         }
     }
 
-    av_write_trailer(ofmt_ctx);
+    {
+        int err = av_write_trailer(ofmt_ctx);
+        /* Closing flushes what the muxer still buffers: a full disk can
+         * fail only here. */
+        if (err >= 0 && !(ofmt_ctx->oformat->flags & AVFMT_NOFILE))
+            err = avio_closep(&ofmt_ctx->pb);
+        if (err < 0) {
+            fprintf(stderr, LOG_PREFIX " video finish failed: %s\n", av_err2str(err));
+            goto vcleanup;
+        }
+    }
     ret = 0;
     if (progress) progress(1.0f, userdata);
     fprintf(stderr, LOG_PREFIX " video transcode OK: %s\n", output_path);
@@ -1695,9 +1770,9 @@ int zuuned_extract_art(const char *filepath, const char *output_jpeg_path,
         if (avcodec_receive_packet(jpg_ctx, jpg_pkt) >= 0) {
             FILE *fp = fopen(output_jpeg_path, "wb");
             if (fp) {
-                fwrite(jpg_pkt->data, 1, jpg_pkt->size, fp);
-                fclose(fp);
-                result = 0;
+                int ok = write_all(fp, jpg_pkt->data, (size_t)jpg_pkt->size);
+                if (finish_file(fp) && ok) result = 0;
+                else unlink(output_jpeg_path);
             }
         }
         av_packet_free(&jpg_pkt);
@@ -1813,9 +1888,9 @@ int zuuned_extract_frame(const char *filepath, double at_seconds,
                     if (avcodec_receive_packet(jpg_ctx, jpg_pkt) >= 0) {
                         FILE *fp = fopen(output_jpeg_path, "wb");
                         if (fp) {
-                            fwrite(jpg_pkt->data, 1, jpg_pkt->size, fp);
-                            fclose(fp);
-                            result = 0;
+                            int ok = write_all(fp, jpg_pkt->data, (size_t)jpg_pkt->size);
+                            if (finish_file(fp) && ok) result = 0;
+                            else unlink(output_jpeg_path);
                         }
                     }
                     av_packet_free(&jpg_pkt);

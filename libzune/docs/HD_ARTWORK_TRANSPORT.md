@@ -5,9 +5,13 @@ experiment answers those requests inside the same process that owns the Zune.
 It does not need a hosted website, a listening network socket, Wi-Fi, or changes
 to the computer's network settings.
 
-This is currently experimental `zunetool` code, not a finished public libzune
-artwork API or an automatic Zuuned feature. For dated hardware evidence and
-remaining gates, see [HD artwork research](HD_ARTWORK_RESEARCH.md).
+The shared implementation now backs the public libzune catalog API and Zuuned's
+manual artist-content workflow. The current private branch adds guarded existing-
+artist enrollment and automatic provider discovery, preparation and artwork-only
+queue actions. That automatic application workflow is an integration candidate,
+not yet a complete GUI hardware validation. See [the API guide](HD_ARTWORK_API.md)
+for contracts and [HD artwork research](HD_ARTWORK_RESEARCH.md) for dated hardware
+evidence and remaining gates.
 
 The latest full-album follow-up restored a verified 16-track Disturbed album.
 After the user's deletion and restart, the HD acknowledged all six gallery

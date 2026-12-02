@@ -9,15 +9,93 @@ ScrollView {
     id: editor
     objectName: "hdArtistArtEditor"
     property var draft: ({background:"", thumbnail:"", gallery:[], biography:"", expectedRevision:""})
+    property var discovered: ({})
+    property string discoveryStatus: "idle"
+    property string discoveredRole: "background"
     property bool busy: false
     property int contextVersion: 0
     property int pickerVersion: -1
     property string pickRole: "background"
     signal edited(var next)
+    signal findImages()
     clip: true
     contentWidth: availableWidth
     onVisibleChanged: if (!visible) { pickerVersion = -1; picker.close() }
-    onContextVersionChanged: { pickerVersion = -1; picker.close() }
+    onContextVersionChanged: { pickerVersion = -1; picker.close(); discoveredRole = "background" }
+    function fileUrl(path) {
+        return path ? "file://" + path.split("/").map(encodeURIComponent).join("/") : ""
+    }
+    readonly property var discoveredAssets: [discovered.background || ({}), discovered.thumbnail || ({})].concat(discovered.gallery || [])
+    readonly property var discoveredPictures: {
+        const pictures = [], seen = ({})
+        for (const asset of discoveredAssets) {
+            if (!asset.original) continue
+            const key = asset.sourceHash || asset.original
+            if (seen[key]) continue
+            seen[key] = true
+            pictures.push({source: fileUrl(asset.original), preview: fileUrl(asset.original)})
+        }
+        return pictures
+    }
+    readonly property string discoveryMessage: {
+        switch (discoveryStatus) {
+        case "discovering":
+        case "lookingUp": return "Finding artist pictures…"
+        case "ready":
+            if (discovered.fallbackSource === "libraryArtistImage") {
+                if (discovered.discoveryStatus === "needsMatch")
+                    return "Using your library artist picture. Match this artist in Identity to find more pictures."
+                if (discovered.discoveryStatus === "providerUnavailable")
+                    return "Using your library artist picture while the artwork provider is unavailable."
+                return "Using your library artist picture. No additional pictures were available."
+            }
+            if (discovered.fallbackSource === "albumCover") {
+                const album = discovered.albumCoverAlbum ? "the cover of " + discovered.albumCoverAlbum : "an album cover"
+                if (discovered.discoveryStatus === "needsMatch")
+                    return "Using " + album + ". Match this artist in Identity to find artist pictures."
+                return "Using " + album + ". No artist pictures were found online."
+            }
+            return discoveredPictures.length + " pictures found. Choose a role, then a picture."
+        case "needsMatch": return "This artist needs a match. Choose the artist in Identity, apply, then find pictures."
+        case "noArtwork": return "No artist pictures found. You can still choose your own images."
+        case "providerUnavailable": return "The artwork provider is unavailable. Try finding pictures again later."
+        case "disabled": return "Automatic discovery is off for this artist. Find pictures to browse without changing that setting."
+        case "placeholder": return "Songs without an artist tag share this name, so the Zune HD gets no artist pictures for it. Tag the songs with their artist first."
+        default: return "Find artist pictures, or bring your own."
+        }
+    }
+    function samePicture(a, b) {
+        if (a === b) return true
+        let ah = "", bh = ""
+        for (const asset of discoveredAssets) {
+            if (fileUrl(asset.original) === a) ah = asset.sourceHash || ""
+            if (fileUrl(asset.original) === b) bh = asset.sourceHash || ""
+        }
+        return ah !== "" && ah === bh
+    }
+    function pictureSelected(source) {
+        if (discoveredRole === "gallery")
+            return (draft.gallery || []).some(url => samePicture(url, source))
+        return samePicture(draft[discoveredRole] || (discoveredRole === "thumbnail" ? draft.background || "" : ""), source)
+    }
+    function selectPicture(source) {
+        if (busy) return
+        if (discoveredRole !== "gallery") { change(discoveredRole, source); return }
+        const next = (draft.gallery || []).slice()
+        const index = next.findIndex(url => samePicture(url, source))
+        if (index >= 0) next.splice(index, 1)
+        else if (next.length < 6) next.push(source)
+        else return
+        change("gallery", next)
+    }
+    function useDiscoveredSet() {
+        if (busy || !discovered.background) return
+        edited(Object.assign({}, draft, {
+            background: fileUrl(discovered.background.original),
+            thumbnail: fileUrl((discovered.thumbnail || {}).original),
+            gallery: (discovered.gallery || []).map(asset => fileUrl(asset.original))
+        }))
+    }
     function change(key, value) {
         if (!busy) edited(Object.assign({}, draft, {[key]: value}))
     }
@@ -49,11 +127,12 @@ ScrollView {
     }
     component Action: Button {
         id: action
+        property bool selected: false
         font.pixelSize: Theme.customizeCaptionSize
         padding: Theme.spaceSm
         contentItem: Text {
             text: action.text; font: action.font
-            color: !action.enabled ? Theme.textSubtle : action.hovered ? Theme.activePink : Theme.textSecondary
+            color: !action.enabled ? Theme.textSubtle : action.hovered || action.selected ? Theme.activePink : Theme.textSecondary
             horizontalAlignment: Text.AlignHCenter
         }
         background: Rectangle {
@@ -88,12 +167,79 @@ ScrollView {
         spacing: Theme.spaceLg
         Caption {
             Layout.fillWidth: true
-            text: "Give their HD artist page a face. Saved here, included when you sync new music to a Zune HD."
+            text: "Review the pictures found for this artist and choose what goes on your HD. Apply saves your choices."
         }
         Caption {
             Layout.fillWidth: true
             color: Theme.warning
-            text: "Existing artists may keep cached content. This does not remove or recreate anything on your Zune."
+            text: "To refresh an artist already on the HD, remove that artist from the device and sync their music again with these pictures."
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Caption { Layout.fillWidth: true; text: "discovered pictures" }
+            Action {
+                objectName: "hdFindImages"
+                text: "find pictures"
+                enabled: !editor.busy && editor.discoveryStatus !== "lookingUp" && editor.discoveryStatus !== "discovering"
+                onClicked: editor.findImages()
+            }
+        }
+        Caption {
+            objectName: "hdDiscoveryStatus"
+            Layout.fillWidth: true
+            text: editor.discoveryMessage
+        }
+        Flow {
+            visible: editor.discoveredPictures.length > 0
+            Layout.fillWidth: true
+            spacing: Theme.spaceSm
+            Repeater {
+                model: [{role:"background",label:"now playing"}, {role:"thumbnail",label:"thumbnail"}, {role:"gallery",label:"gallery"}]
+                Action {
+                    required property var modelData
+                    text: modelData.label
+                    selected: editor.discoveredRole === modelData.role
+                    enabled: !editor.busy
+                    onClicked: editor.discoveredRole = modelData.role
+                }
+            }
+        }
+        ListView {
+            id: discoveredStrip
+            objectName: "hdDiscoveredPictures"
+            visible: editor.discoveredPictures.length > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Theme.customizeThumbSize + Theme.spaceMd
+            orientation: ListView.Horizontal
+            spacing: Theme.spaceSm
+            clip: true
+            model: editor.discoveredPictures
+            ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+            delegate: ItemDelegate {
+                id: foundPicture
+                required property var modelData
+                required property int index
+                objectName: "hdDiscoveredPicture" + index
+                width: Theme.customizeThumbSize
+                height: Theme.customizeThumbSize
+                padding: Theme.spaceXs
+                enabled: !editor.busy
+                Accessible.name: "Use artist picture " + (index + 1) + " for " + editor.discoveredRole
+                contentItem: Preview { source: foundPicture.modelData.preview; fillMode: Image.PreserveAspectFit }
+                background: Rectangle {
+                    color: Theme.artworkPlaceholder
+                    radius: Theme.radiusMd
+                    border.width: editor.pictureSelected(foundPicture.modelData.source) || foundPicture.activeFocus ? 2 : 0
+                    border.color: Theme.activePink
+                }
+                onClicked: editor.selectPicture(modelData.source)
+            }
+        }
+        Action {
+            visible: editor.discoveredPictures.length > 0
+            text: "use discovered set"
+            enabled: !editor.busy
+            onClicked: editor.useDiscoveredSet()
         }
         RowLayout {
             Layout.fillWidth: true

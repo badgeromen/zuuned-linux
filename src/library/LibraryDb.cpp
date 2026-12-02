@@ -1,4 +1,5 @@
 #include "LibraryDb.h"
+#include "AudioHeader.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -220,6 +221,12 @@ bool LibraryDb::open(const QString &path) {
         close();
         return false;
     }
+    // Several connections write this file (scanner, video probes, matcher,
+    // the window's own edits). Without a busy timeout a write that meets
+    // another connection's transaction failed at once: the scanner's BEGIN
+    // failed and its songs' inserts with it, so a large import silently
+    // left songs out until the next scan (2026-11-15, library scale).
+    sqlite3_busy_timeout(m_db, 10000);
 
     // A2: schema versioning. user_version 0 = fresh DB or the
     // pre-versioning era. Infer existing-table versions below so a
@@ -517,7 +524,9 @@ bool LibraryDb::upsertTrack(const LibTrack &incoming) {
     s.bindInt64(13, t.probeMtimeNs);
     s.bindInt64(14, t.probeCtimeNs);
     s.bindInt(15, t.probeVersion);
-    return s.step() == SQLITE_DONE;
+    if (s.step() == SQLITE_DONE) return true;
+    m_lastError = QString::fromUtf8(sqlite3_errmsg(m_db));
+    return false;
 }
 
 bool LibraryDb::updateAudioFingerprint(const LibTrack &expected, const QString &fingerprint) {
@@ -604,9 +613,9 @@ QHash<QString, QPair<qint64, qint64>> LibraryDb::trackPathIndex() {
 QHash<QString, TrackProbeState> LibraryDb::trackProbeIndex() {
     QHash<QString, TrackProbeState> out;
     if (!m_db) return out;
-    Stmt s(m_db, "SELECT filepath,id,filesize,probe_mtime_ns,probe_ctime_ns,probe_version FROM tracks");
+    Stmt s(m_db, "SELECT filepath,id,filesize,probe_mtime_ns,probe_ctime_ns,probe_version,mtime FROM tracks");
     while (s.ok() && s.step() == SQLITE_ROW)
-        out.insert(s.colText(0), {s.colInt64(1), s.colInt64(2), s.colInt64(3), s.colInt64(4), s.colInt(5)});
+        out.insert(s.colText(0), {s.colInt64(1), s.colInt64(2), s.colInt64(3), s.colInt64(4), s.colInt(5), s.colInt64(6)});
     return out;
 }
 
@@ -627,6 +636,16 @@ bool LibraryDb::recordMusicProbeFailure(const QString &filepath, const QString &
     return s.step() == SQLITE_DONE;
 }
 
+bool LibraryDb::removeTrackAtPath(const QString &filepath) {
+    if (!m_db) return false;
+    Stmt sel(m_db, "SELECT id FROM tracks WHERE filepath=?");
+    if (!sel.ok()) return false;
+    sel.bindText(1, filepath);
+    if (sel.step() != SQLITE_ROW) return false;
+    const qint64 id = sel.colInt64(0);
+    return removeTrack(id, false) && sqlite3_changes(m_db) > 0;
+}
+
 bool LibraryDb::clearMusicProbeFailure(const QString &filepath) {
     if (!m_db) return false;
     Stmt s(m_db, "DELETE FROM music_probe_failures WHERE filepath=?");
@@ -641,7 +660,8 @@ QVariantList LibraryDb::musicProbeFailures() {
     Stmt s(m_db, "SELECT filepath,error,last_attempt_at FROM music_probe_failures ORDER BY filepath");
     while (s.ok() && s.step() == SQLITE_ROW)
         out.append(QVariantMap{{"filepath", s.colText(0)}, {"error", s.colText(1)},
-                              {"lastAttemptAt", s.colInt64(2)}});
+                              {"lastAttemptAt", s.colInt64(2)},
+                              {"damaged", AudioHeader::isDamageReason(s.colText(1))}});
     return out;
 }
 
@@ -770,6 +790,21 @@ bool LibraryDb::touchVideoMtime(qint64 id, qint64 mtime) {
 bool LibraryDb::updateVideoParse(qint64 id, const QString &series, int season,
                                  int episode, const QString &category) {
     if (!m_db) return false;
+    // Before the new numbers are written: the details of the old episode
+    // must not stay on this one. The show's TMDB match stays until the
+    // lookup replaces it.
+    Stmt requeue(m_db,
+        "UPDATE videos SET episode_title='', description='', episode_tmdb_id=0,"
+        " episode_still='', episode_air_date='', episode_rating=0, episode_runtime=0,"
+        " tmdb_cached=0, lookup_attempts=0, last_lookup_at=0"
+        " WHERE id=? AND COALESCE(user_edited,0)=0"
+        " AND (series IS NOT ? OR season IS NOT ? OR episode IS NOT ?)");
+    if (!requeue.ok()) return false;
+    requeue.bindInt64(1, id);
+    requeue.bindText(2, series);
+    requeue.bindInt(3, season);
+    requeue.bindInt(4, episode);
+    if (requeue.step() != SQLITE_DONE) return false;
     Stmt s(m_db,
         "UPDATE videos SET series=?, season=?, episode=?, category=?"
         " WHERE id=? AND COALESCE(user_edited,0)=0");
@@ -780,6 +815,12 @@ bool LibraryDb::updateVideoParse(qint64 id, const QString &series, int season,
     s.bindText(4, category);
     s.bindInt64(5, id);
     return s.step() == SQLITE_DONE;
+}
+
+bool LibraryDb::requeueMatchedEpisodes() {
+    return exec("UPDATE videos SET tmdb_cached=0, lookup_attempts=0, last_lookup_at=0"
+                " WHERE COALESCE(user_edited,0)=0 AND tmdb_cached=1 AND tmdb_id>0"
+                " AND season>0 AND episode>0");
 }
 
 bool LibraryDb::updateVideoProbe(qint64 id, int durationMs, int width, int height) {
@@ -1268,6 +1309,12 @@ bool LibraryDb::migratePendingPlaylistEntries(const QVector<PlaylistEntry> &entr
 
 // ── Photos ──
 
+int LibraryDb::photoCount() {
+    if (!m_db) return 0;
+    Stmt s(m_db, "SELECT COUNT(*) FROM photos");
+    return s.ok() && s.step() == SQLITE_ROW ? int(s.colInt64(0)) : 0;
+}
+
 QVector<LibPhoto> LibraryDb::allPhotos() {
     QVector<LibPhoto> out;
     if (!m_db) return out;
@@ -1493,6 +1540,22 @@ bool LibraryDb::isExcluded(const QString &filepath) {
 bool LibraryDb::begin() { return exec("BEGIN IMMEDIATE;"); }
 bool LibraryDb::commit() { return exec("COMMIT;"); }
 bool LibraryDb::rollback() { return exec("ROLLBACK;"); }
+
+bool LibraryDb::hasSyncMarker(const char *key) {
+    if (!m_db) return false;
+    Stmt s(m_db, "SELECT 1 FROM sync_state WHERE key=?");
+    if (!s.ok()) return false;
+    s.bindText(1, QString::fromLatin1(key));
+    return s.step() == SQLITE_ROW;
+}
+
+bool LibraryDb::setSyncMarker(const char *key) {
+    if (!m_db) return false;
+    Stmt s(m_db, "INSERT OR REPLACE INTO sync_state(key,value) VALUES(?,'1')");
+    if (!s.ok()) return false;
+    s.bindText(1, QString::fromLatin1(key));
+    return s.step() == SQLITE_DONE;
+}
 
 QVariantMap LibraryDb::collectionCustomization(const QString &kind, const QString &key) {
     if (!m_db) return {};

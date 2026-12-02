@@ -6,6 +6,10 @@ QtObject {
     function hasLocalTrack(artist, album, title, disc, track, discReliable, trackReliable, sourcePeers) { return false }
     function musicIdentityPeers(track) { return [] }
     property var artPaths: ({})
+    property int artRevision: 0
+    onArtPathsChanged: artRevision++
+    function albumArtUrl(artist, album) { return artPaths[artKey(artist, album)] || "" }
+    function artUrlForKey(key) { return artPaths[key] || "" }
     property var playlists: []
     property var photos: []
     property var edits: []
@@ -44,37 +48,37 @@ QtObject {
         if (JSON.stringify(photoAlbumSnapshot(id)) !== JSON.stringify(snapshot)) return {success:false,error:"Album changed"}
         customAlbums = customAlbums.map(a => a.id === id ? Object.assign({},a,{name:name,parentId:parentId}) : a)
         members[id] = ids.slice()
-        libraryChanged(); return {success:true,id:id}
+        libraryChanged(); photosChanged(); return {success:true,id:id}
     }
     function createPhotoAlbum(name, parentId, photoIds) {
         if (albumFailure) return {success:false, error:albumFailure}
         const id = nextAlbumId++
         members[id] = photoIds || []
         customAlbums = customAlbums.concat([{id:id,parentId:parentId,name:name,pathLabel:name,count:0,covers:[]}])
-        libraryChanged(); return {success:true,id:id}
+        libraryChanged(); photosChanged(); return {success:true,id:id}
     }
     function renamePhotoAlbum(id,name) {
         if (albumFailure) return {success:false,error:albumFailure}
         customAlbums = customAlbums.map(a => a.id === id ? Object.assign({},a,{name:name}) : a)
-        libraryChanged(); return {success:true}
+        libraryChanged(); photosChanged(); return {success:true}
     }
     function movePhotoAlbum(id,parentId) {
         customAlbums = customAlbums.map(a => a.id === id ? Object.assign({},a,{parentId:parentId}) : a)
-        libraryChanged(); return {success:true}
+        libraryChanged(); photosChanged(); return {success:true}
     }
     function deletePhotoAlbum(id) {
         customAlbums = customAlbums.filter(a => a.id !== id && a.parentId !== id)
-        libraryChanged(); return {success:true}
+        libraryChanged(); photosChanged(); return {success:true}
     }
     function addPhotosToAlbum(id,ids) {
         members[id] = (members[id] || []).concat(ids.filter(p => !(members[id] || []).includes(p)))
-        libraryChanged(); return {success:true}
+        libraryChanged(); photosChanged(); return {success:true}
     }
     function removePhotosFromAlbum(id,ids) {
         members[id] = (members[id] || []).filter(p => !ids.includes(p))
-        libraryChanged(); return {success:true}
+        libraryChanged(); photosChanged(); return {success:true}
     }
-    function setPhotoAlbumOrder(id,ids) { members[id] = ids; libraryChanged(); return {success:true} }
+    function setPhotoAlbumOrder(id,ids) { members[id] = ids; libraryChanged(); photosChanged(); return {success:true} }
     function photoAlbums(stems) { return photos.length ? [{name:"Album", path:"/tmp/album", count:photos.length, covers:[]}] : [] }
     function photosInAlbum(path) { return photos }
     function requestArt(artist, album, filepath) {}

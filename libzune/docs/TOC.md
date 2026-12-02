@@ -39,129 +39,145 @@ there is no `Driver/` source tree here. Linux uses the libusb backend.
 
 ## Public API
 
-114 declarations in `include/zune.h`. Consult the linked header for
+130 declarations in `include/zune.h`. Consult the linked header for
 ownership, return values and threading requirements before calling an operation.
 
 | Function | Declaration | Implementation |
 |---|---|---|
-| `zune_hd_art_validate()` | [include/zune.h:121](../include/zune.h#L121) | [src/hd_artwork.c:79](../src/hd_artwork.c#L79) |
-| `zune_hd_art_serve()` | [include/zune.h:132](../include/zune.h#L132) | [src/hd_artwork.c:162](../src/hd_artwork.c#L162) |
-| `zune_hd_art_ensure_artist()` | [include/zune.h:143](../include/zune.h#L143) | [src/hd_artwork.c:311](../src/hd_artwork.c#L311) |
-| `zune_dossier()` | [include/zune.h:154](../include/zune.h#L154) | [src/device.c:36](../src/device.c#L36) |
-| `zune_wiretap()` | [include/zune.h:177](../include/zune.h#L177) | [src/wiretap.c:42](../src/wiretap.c#L42) |
-| `zune_set_chatter()` | [include/zune.h:182](../include/zune.h#L182) | [src/wiretap.c:35](../src/wiretap.c#L35) |
-| `zune_breach()` | [include/zune.h:211](../include/zune.h#L211) | [src/device.c:250](../src/device.c#L250) |
-| `zune_sever()` | [include/zune.h:216](../include/zune.h#L216) | [src/device.c:290](../src/device.c#L290) |
-| `zune_go_dark()` | [include/zune.h:222](../include/zune.h#L222) | [src/device.c:311](../src/device.c#L311) |
-| `zune_get_name()` | [include/zune.h:226](../include/zune.h#L226) | [src/device.c:317](../src/device.c#L317) |
-| `zune_get_model()` | [include/zune.h:227](../include/zune.h#L227) | [src/device.c:321](../src/device.c#L321) |
-| `zune_get_serial()` | [include/zune.h:228](../include/zune.h#L228) | [src/device.c:325](../src/device.c#L325) |
-| `zune_get_battery()` | [include/zune.h:229](../include/zune.h#L229) | [src/device.c:329](../src/device.c#L329) |
-| `zune_get_capacity()` | [include/zune.h:230](../include/zune.h#L230) | [src/device.c:333](../src/device.c#L333) |
-| `zune_get_headroom()` | [include/zune.h:231](../include/zune.h#L231) | [src/device.c:337](../src/device.c#L337) |
-| `zune_refresh_storage()` | [include/zune.h:237](../include/zune.h#L237) | [src/device.c:346](../src/device.c#L346) |
-| `zune_identify()` | [include/zune.h:238](../include/zune.h#L238) | [src/device.c:364](../src/device.c#L364) |
-| `zune_get_family()` | [include/zune.h:243](../include/zune.h#L243) | [src/device.c:395](../src/device.c#L395) |
-| `zune_is_hdd()` | [include/zune.h:247](../include/zune.h#L247) | [src/device.c:406](../src/device.c#L406) |
-| `zune_rename()` | [include/zune.h:250](../include/zune.h#L250) | [src/device.c:557](../src/device.c#L557) |
-| `zune_is_live()` | [include/zune.h:254](../include/zune.h#L254) | [src/device.c:414](../src/device.c#L414) |
-| `zune_abort()` | [include/zune.h:258](../include/zune.h#L258) | [src/device.c:504](../src/device.c#L504) |
-| `zune_is_aborted()` | [include/zune.h:261](../include/zune.h#L261) | [src/device.c:508](../src/device.c#L508) |
-| `zune_clear_abort()` | [include/zune.h:264](../include/zune.h#L264) | [src/device.c:512](../src/device.c#L512) |
-| `zune_autopsy()` | [include/zune.h:271](../include/zune.h#L271) | [src/device.c:518](../src/device.c#L518) |
-| `zune_autopsy_name()` | [include/zune.h:274](../include/zune.h#L274) | [src/device.c:522](../src/device.c#L522) |
-| `zune_unjam()` | [include/zune.h:279](../include/zune.h#L279) | [src/usb_recovery.c:13](../src/usb_recovery.c#L13) |
-| `zune_forge_folder()` | [include/zune.h:283](../include/zune.h#L283) | [src/device.c:423](../src/device.c#L423) |
-| `zune_get_folders()` | [include/zune.h:291](../include/zune.h#L291) | [src/device.c:435](../src/device.c#L435) |
-| `zune_free_folders()` | [include/zune.h:292](../include/zune.h#L292) | [src/device.c:496](../src/device.c#L496) |
-| `zune_get_tracks()` | [include/zune.h:313](../include/zune.h#L313) | [src/track.c:47](../src/track.c#L47) |
-| `zune_free_tracks()` | [include/zune.h:314](../include/zune.h#L314) | [src/track.c:170](../src/track.c#L170) |
-| `zune_smuggle_track()` | [include/zune.h:320](../include/zune.h#L320) | [src/track.c:282](../src/track.c#L282) |
-| `zune_smuggle_track_tagged()` | [include/zune.h:324](../include/zune.h#L324) | [src/track.c:301](../src/track.c#L301) |
-| `zune_purge_track()` | [include/zune.h:331](../include/zune.h#L331) | [src/track.c:358](../src/track.c#L358) |
-| `zune_extract_track()` | [include/zune.h:334](../include/zune.h#L334) | [src/track.c:375](../src/track.c#L375) |
-| `zune_get_track_state()` | [include/zune.h:342](../include/zune.h#L342) | [src/track.c:459](../src/track.c#L459) |
-| `zune_set_track_state()` | [include/zune.h:349](../include/zune.h#L349) | [src/track.c:502](../src/track.c#L502) |
-| `zune_verify()` | [include/zune.h:357](../include/zune.h#L357) | [src/track.c:393](../src/track.c#L393) |
-| `zune_rename_item()` | [include/zune.h:364](../include/zune.h#L364) | [src/finalize.c:50](../src/finalize.c#L50) |
-| `zune_sync_notify()` | [include/zune.h:377](../include/zune.h#L377) | [src/finalize.c:85](../src/finalize.c#L85) |
-| `zune_probe_object()` | [include/zune.h:385](../include/zune.h#L385) | [src/track.c:540](../src/track.c#L540) |
-| `zune_probe_object_named()` | [include/zune.h:389](../include/zune.h#L389) | [src/track.c:548](../src/track.c#L548) |
-| `zune_get_item_refs()` | [include/zune.h:395](../include/zune.h#L395) | [src/track.c:570](../src/track.c#L570) |
-| `zune_find_track()` | [include/zune.h:405](../include/zune.h#L405) | [src/search.c:14](../src/search.c#L14) |
-| `zune_find_video()` | [include/zune.h:412](../include/zune.h#L412) | [src/search.c:40](../src/search.c#L40) |
-| `zune_find_photo()` | [include/zune.h:416](../include/zune.h#L416) | [src/search.c:57](../src/search.c#L57) |
-| `zune_get_videos()` | [include/zune.h:441](../include/zune.h#L441) | [src/video.c:220](../src/video.c#L220) |
-| `zune_free_videos()` | [include/zune.h:442](../include/zune.h#L442) | [src/video.c:339](../src/video.c#L339) |
-| `zune_smuggle_video_named()` | [include/zune.h:460](../include/zune.h#L460) | [src/video.c:349](../src/video.c#L349) |
-| `zune_smuggle_movie()` | [include/zune.h:475](../include/zune.h#L475) | [src/video.c:394](../src/video.c#L394) |
-| `zune_get_series_info()` | [include/zune.h:483](../include/zune.h#L483) | [src/video.c:418](../src/video.c#L418) |
-| `zune_smuggle_episode()` | [include/zune.h:490](../include/zune.h#L490) | [src/video.c:472](../src/video.c#L472) |
-| `zune_smuggle_clip()` | [include/zune.h:498](../include/zune.h#L498) | [src/video.c:517](../src/video.c#L517) |
-| `zune_smuggle_other()` | [include/zune.h:504](../include/zune.h#L504) | [src/video.c:541](../src/video.c#L541) |
-| `zune_purge_video()` | [include/zune.h:510](../include/zune.h#L510) | [src/video.c:564](../src/video.c#L564) |
-| `zune_extract_video()` | [include/zune.h:513](../include/zune.h#L513) | [src/video.c:580](../src/video.c#L580) |
-| `zune_get_photos()` | [include/zune.h:532](../include/zune.h#L532) | [src/photo.c:138](../src/photo.c#L138) |
-| `zune_free_photos()` | [include/zune.h:533](../include/zune.h#L533) | [src/photo.c:214](../src/photo.c#L214) |
-| `zune_get_dimensions()` | [include/zune.h:537](../include/zune.h#L537) | [src/photo.c:221](../src/photo.c#L221) |
-| `zune_get_photo_albums()` | [include/zune.h:541](../include/zune.h#L541) | [src/photo.c:259](../src/photo.c#L259) |
-| `zune_free_photo_albums()` | [include/zune.h:544](../include/zune.h#L544) | [src/photo.c:313](../src/photo.c#L313) |
-| `zune_arm_photo()` | [include/zune.h:549](../include/zune.h#L549) | [src/photo.c:330](../src/photo.c#L330) |
-| `zune_smuggle_photo()` | [include/zune.h:554](../include/zune.h#L554) | [src/photo.c:373](../src/photo.c#L373) |
-| `zune_purge_photo()` | [include/zune.h:558](../include/zune.h#L558) | [src/photo.c:496](../src/photo.c#L496) |
-| `zune_extract_photo()` | [include/zune.h:561](../include/zune.h#L561) | [src/photo.c:512](../src/photo.c#L512) |
-| `zune_get_playlists()` | [include/zune.h:574](../include/zune.h#L574) | [src/playlist.c:12](../src/playlist.c#L12) |
-| `zune_free_playlists()` | [include/zune.h:575](../include/zune.h#L575) | [src/playlist.c:97](../src/playlist.c#L97) |
-| `zune_forge_playlist()` | [include/zune.h:578](../include/zune.h#L578) | [src/playlist.c:124](../src/playlist.c#L124) |
-| `zune_rewire_playlist()` | [include/zune.h:582](../include/zune.h#L582) | [src/playlist.c:198](../src/playlist.c#L198) |
-| `zune_purge_playlist()` | [include/zune.h:587](../include/zune.h#L587) | [src/playlist.c:229](../src/playlist.c#L229) |
-| `zune_forge_album()` | [include/zune.h:598](../include/zune.h#L598) | [src/album.c:32](../src/album.c#L32) |
-| `zune_rewire_album()` | [include/zune.h:607](../include/zune.h#L607) | [src/album.c:150](../src/album.c#L150) |
-| `zune_forge_artist()` | [include/zune.h:617](../include/zune.h#L617) | [src/album.c:246](../src/album.c#L246) |
-| `zune_link_artist()` | [include/zune.h:621](../include/zune.h#L621) | [src/album.c:342](../src/album.c#L342) |
-| `zune_get_albums()` | [include/zune.h:633](../include/zune.h#L633) | [src/album.c:360](../src/album.c#L360) |
-| `zune_get_albums_checked()` | [include/zune.h:638](../include/zune.h#L638) | [src/hd_artwork.c:386](../src/hd_artwork.c#L386) |
-| `zune_free_albums()` | [include/zune.h:641](../include/zune.h#L641) | [src/album.c:442](../src/album.c#L442) |
-| `zune_get_podcast_series()` | [include/zune.h:662](../include/zune.h#L662) | [src/podcast.c:93](../src/podcast.c#L93) |
-| `zune_free_podcast_series()` | [include/zune.h:663](../include/zune.h#L663) | [src/podcast.c:84](../src/podcast.c#L84) |
-| `zune_get_podcast_episodes()` | [include/zune.h:678](../include/zune.h#L678) | [src/spoken_inventory.c:98](../src/spoken_inventory.c#L98) |
-| `zune_free_podcast_episodes()` | [include/zune.h:679](../include/zune.h#L679) | [src/spoken_inventory.c:89](../src/spoken_inventory.c#L89) |
-| `zune_get_podcast_episode_sources()` | [include/zune.h:693](../include/zune.h#L693) | [src/podcast.c:520](../src/podcast.c#L520) |
-| `zune_free_podcast_episode_sources()` | [include/zune.h:694](../include/zune.h#L694) | [src/podcast.c:513](../src/podcast.c#L513) |
-| `zune_get_podcast_states()` | [include/zune.h:714](../include/zune.h#L714) | [src/podcast_state.c:151](../src/podcast_state.c#L151) |
-| `zune_free_podcast_states()` | [include/zune.h:715](../include/zune.h#L715) | [src/podcast_state.c:144](../src/podcast_state.c#L144) |
-| `zune_forge_podcast_series()` | [include/zune.h:726](../include/zune.h#L726) | [src/podcast.c:275](../src/podcast.c#L275) |
-| `zune_smuggle_podcast_episode()` | [include/zune.h:756](../include/zune.h#L756) | [src/podcast.c:329](../src/podcast.c#L329) |
-| `zune_find_podcast_episode()` | [include/zune.h:765](../include/zune.h#L765) | [src/podcast.c:428](../src/podcast.c#L428) |
-| `zune_get_audiobook_parts()` | [include/zune.h:780](../include/zune.h#L780) | [src/spoken_inventory.c:140](../src/spoken_inventory.c#L140) |
-| `zune_free_audiobook_parts()` | [include/zune.h:781](../include/zune.h#L781) | [src/spoken_inventory.c:131](../src/spoken_inventory.c#L131) |
-| `zune_find_audiobook_part()` | [include/zune.h:794](../include/zune.h#L794) | [src/audiobook.c:132](../src/audiobook.c#L132) |
-| `zune_smuggle_audiobook_part()` | [include/zune.h:803](../include/zune.h#L803) | [src/audiobook.c:215](../src/audiobook.c#L215) |
-| `zune_brand()` | [include/zune.h:810](../include/zune.h#L810) | [src/thumbnail.c:16](../src/thumbnail.c#L16) |
-| `zune_get_brand_limits()` | [include/zune.h:819](../include/zune.h#L819) | [src/thumbnail.c:91](../src/thumbnail.c#L91) |
-| `zune_grab_thumb()` | [include/zune.h:826](../include/zune.h#L826) | [src/thumbnail.c:140](../src/thumbnail.c#L140) |
-| `zune_grab_photo_thumb()` | [include/zune.h:832](../include/zune.h#L832) | [src/thumbnail.c:174](../src/thumbnail.c#L174) |
-| `zune_arm_audio()` | [include/zune.h:841](../include/zune.h#L841) | [src/transcode.c:51](../src/transcode.c#L51) |
-| `zune_retag()` | [include/zune.h:846](../include/zune.h#L846) | [src/transcode.c:83](../src/transcode.c#L83) |
-| `zune_arm_video()` | [include/zune.h:851](../include/zune.h#L851) | [src/transcode.c:235](../src/transcode.c#L235) |
-| `zune_arm_episode()` | [include/zune.h:855](../include/zune.h#L855) | [src/transcode.c:241](../src/transcode.c#L241) |
-| `zune_infiltrate_legacy()` | [include/zune.h:871](../include/zune.h#L871) | [src/zmdb.c:842](../src/zmdb.c#L842) |
-| `zune_free_library()` | [include/zune.h:873](../include/zune.h#L873) | [src/zmdb.c:1256](../src/zmdb.c#L1256) |
-| `zune_finalize()` | [include/zune.h:880](../include/zune.h#L880) | [src/finalize.c:12](../src/finalize.c#L12) |
-| `zune_decode_filename()` | [include/zune.h:887](../include/zune.h#L887) | [src/util.c:438](../src/util.c#L438) |
-| `zune_snap_thumb()` | [include/zune.h:895](../include/zune.h#L895) | [src/util.c:509](../src/util.c#L509) |
-| `zune_probe()` | [include/zune.h:919](../include/zune.h#L919) | [src/util.c:784](../src/util.c#L784)<br>[src/util.c:874](../src/util.c#L874) |
-| `zune_free_metadata()` | [include/zune.h:920](../include/zune.h#L920) | [src/util.c:978](../src/util.c#L978) |
-| `zune_smuggle_track_ex()` | [include/zune.h:929](../include/zune.h#L929) | [src/track.c:322](../src/track.c#L322) |
-| `zune_infiltrate()` | [include/zune.h:976](../include/zune.h#L976) | [src/zmdb.c:1000](../src/zmdb.c#L1000) |
-| `zune_free_scan()` | [include/zune.h:979](../include/zune.h#L979) | [src/zmdb.c:1044](../src/zmdb.c#L1044) |
-| `zune_dump_raw()` | [include/zune.h:985](../include/zune.h#L985) | [src/zmdb.c:1090](../src/zmdb.c#L1090) |
-| `zune_infiltrate_deep()` | [include/zune.h:990](../include/zune.h#L990) | [src/zmdb.c:1122](../src/zmdb.c#L1122) |
-| `zune_get_error()` | [include/zune.h:1000](../include/zune.h#L1000) | [src/device.c:27](../src/device.c#L27) |
+| `zune_hd_art_validate()` | [include/zune.h:126](../include/zune.h#L126) | [src/hd_artwork.c:80](../src/hd_artwork.c#L80) |
+| `zune_hd_art_serve()` | [include/zune.h:137](../include/zune.h#L137) | [src/hd_artwork.c:302](../src/hd_artwork.c#L302) |
+| `zune_hd_art_serve_with()` | [include/zune.h:156](../include/zune.h#L156) | [src/hd_artwork.c:310](../src/hd_artwork.c#L310) |
+| `zune_hd_art_ensure_artist()` | [include/zune.h:170](../include/zune.h#L170) | [src/hd_artwork.c:557](../src/hd_artwork.c#L557) |
+| `zune_hd_art_inspect_artist()` | [include/zune.h:198](../include/zune.h#L198) | [src/hd_artwork.c:738](../src/hd_artwork.c#L738) |
+| `zune_hd_art_enroll_artist()` | [include/zune.h:207](../include/zune.h#L207) | [src/hd_artwork.c:780](../src/hd_artwork.c#L780) |
+| `zune_hd_art_reindex()` | [include/zune.h:215](../include/zune.h#L215) | [src/hd_artwork.c:843](../src/hd_artwork.c#L843) |
+| `zune_hd_art_replace_plan()` | [include/zune.h:245](../include/zune.h#L245) | [src/hd_artwork.c:968](../src/hd_artwork.c#L968) |
+| `zune_hd_art_free_plan()` | [include/zune.h:248](../include/zune.h#L248) | [src/hd_artwork.c:1003](../src/hd_artwork.c#L1003) |
+| `zune_hd_art_read_plan()` | [include/zune.h:251](../include/zune.h#L251) | [src/hd_artwork.c:1005](../src/hd_artwork.c#L1005) |
+| `zune_hd_art_replace_run()` | [include/zune.h:266](../include/zune.h#L266) | [src/hd_artwork.c:1020](../src/hd_artwork.c#L1020) |
+| `zune_hd_art_list_artists()` | [include/zune.h:283](../include/zune.h#L283) | [src/hd_artwork.c:937](../src/hd_artwork.c#L937) |
+| `zune_hd_art_free_artists()` | [include/zune.h:285](../include/zune.h#L285) | [src/hd_artwork.c:966](../src/hd_artwork.c#L966) |
+| `zune_hd_art_replace_plan_many()` | [include/zune.h:299](../include/zune.h#L299) | [src/hd_artwork.c:985](../src/hd_artwork.c#L985) |
+| `zune_hd_art_replace_run_many()` | [include/zune.h:317](../include/zune.h#L317) | [src/hd_artwork.c:1035](../src/hd_artwork.c#L1035) |
+| `zune_dossier()` | [include/zune.h:329](../include/zune.h#L329) | [src/device.c:37](../src/device.c#L37) |
+| `zune_wiretap()` | [include/zune.h:352](../include/zune.h#L352) | [src/wiretap.c:42](../src/wiretap.c#L42) |
+| `zune_set_chatter()` | [include/zune.h:357](../include/zune.h#L357) | [src/wiretap.c:35](../src/wiretap.c#L35) |
+| `zune_breach()` | [include/zune.h:386](../include/zune.h#L386) | [src/device.c:251](../src/device.c#L251) |
+| `zune_sever()` | [include/zune.h:391](../include/zune.h#L391) | [src/device.c:291](../src/device.c#L291) |
+| `zune_go_dark()` | [include/zune.h:397](../include/zune.h#L397) | [src/device.c:313](../src/device.c#L313) |
+| `zune_get_name()` | [include/zune.h:401](../include/zune.h#L401) | [src/device.c:319](../src/device.c#L319) |
+| `zune_get_model()` | [include/zune.h:402](../include/zune.h#L402) | [src/device.c:323](../src/device.c#L323) |
+| `zune_get_serial()` | [include/zune.h:403](../include/zune.h#L403) | [src/device.c:327](../src/device.c#L327) |
+| `zune_get_battery()` | [include/zune.h:404](../include/zune.h#L404) | [src/device.c:331](../src/device.c#L331) |
+| `zune_get_capacity()` | [include/zune.h:405](../include/zune.h#L405) | [src/device.c:335](../src/device.c#L335) |
+| `zune_get_headroom()` | [include/zune.h:406](../include/zune.h#L406) | [src/device.c:339](../src/device.c#L339) |
+| `zune_refresh_storage()` | [include/zune.h:412](../include/zune.h#L412) | [src/device.c:348](../src/device.c#L348) |
+| `zune_identify()` | [include/zune.h:413](../include/zune.h#L413) | [src/device.c:366](../src/device.c#L366) |
+| `zune_get_family()` | [include/zune.h:418](../include/zune.h#L418) | [src/device.c:397](../src/device.c#L397) |
+| `zune_is_hdd()` | [include/zune.h:422](../include/zune.h#L422) | [src/device.c:408](../src/device.c#L408) |
+| `zune_rename()` | [include/zune.h:425](../include/zune.h#L425) | [src/device.c:559](../src/device.c#L559) |
+| `zune_is_live()` | [include/zune.h:429](../include/zune.h#L429) | [src/device.c:416](../src/device.c#L416) |
+| `zune_abort()` | [include/zune.h:433](../include/zune.h#L433) | [src/device.c:506](../src/device.c#L506) |
+| `zune_is_aborted()` | [include/zune.h:436](../include/zune.h#L436) | [src/device.c:510](../src/device.c#L510) |
+| `zune_clear_abort()` | [include/zune.h:439](../include/zune.h#L439) | [src/device.c:514](../src/device.c#L514) |
+| `zune_autopsy()` | [include/zune.h:446](../include/zune.h#L446) | [src/device.c:520](../src/device.c#L520) |
+| `zune_autopsy_name()` | [include/zune.h:449](../include/zune.h#L449) | [src/device.c:524](../src/device.c#L524) |
+| `zune_unjam()` | [include/zune.h:454](../include/zune.h#L454) | [src/usb_recovery.c:13](../src/usb_recovery.c#L13) |
+| `zune_forge_folder()` | [include/zune.h:458](../include/zune.h#L458) | [src/device.c:425](../src/device.c#L425) |
+| `zune_get_folders()` | [include/zune.h:466](../include/zune.h#L466) | [src/device.c:437](../src/device.c#L437) |
+| `zune_free_folders()` | [include/zune.h:467](../include/zune.h#L467) | [src/device.c:498](../src/device.c#L498) |
+| `zune_get_tracks()` | [include/zune.h:488](../include/zune.h#L488) | [src/track.c:48](../src/track.c#L48) |
+| `zune_free_tracks()` | [include/zune.h:489](../include/zune.h#L489) | [src/track.c:171](../src/track.c#L171) |
+| `zune_smuggle_track()` | [include/zune.h:495](../include/zune.h#L495) | [src/track.c:283](../src/track.c#L283) |
+| `zune_smuggle_track_tagged()` | [include/zune.h:499](../include/zune.h#L499) | [src/track.c:302](../src/track.c#L302) |
+| `zune_purge_track()` | [include/zune.h:506](../include/zune.h#L506) | [src/track.c:359](../src/track.c#L359) |
+| `zune_extract_track()` | [include/zune.h:509](../include/zune.h#L509) | [src/track.c:377](../src/track.c#L377) |
+| `zune_get_track_state()` | [include/zune.h:517](../include/zune.h#L517) | [src/track.c:461](../src/track.c#L461) |
+| `zune_set_track_state()` | [include/zune.h:524](../include/zune.h#L524) | [src/track.c:504](../src/track.c#L504) |
+| `zune_verify()` | [include/zune.h:532](../include/zune.h#L532) | [src/track.c:395](../src/track.c#L395) |
+| `zune_rename_item()` | [include/zune.h:539](../include/zune.h#L539) | [src/finalize.c:54](../src/finalize.c#L54) |
+| `zune_sync_notify()` | [include/zune.h:556](../include/zune.h#L556) | [src/finalize.c:91](../src/finalize.c#L91) |
+| `zune_open_vault()` | [include/zune.h:571](../include/zune.h#L571) | [src/vault.c:52](../src/vault.c#L52) |
+| `zune_seal_vault()` | [include/zune.h:577](../include/zune.h#L577) | [src/vault.c:114](../src/vault.c#L114) |
+| `zune_probe_object()` | [include/zune.h:583](../include/zune.h#L583) | [src/track.c:542](../src/track.c#L542) |
+| `zune_probe_object_named()` | [include/zune.h:587](../include/zune.h#L587) | [src/track.c:550](../src/track.c#L550) |
+| `zune_get_item_refs()` | [include/zune.h:593](../include/zune.h#L593) | [src/track.c:572](../src/track.c#L572) |
+| `zune_find_track()` | [include/zune.h:603](../include/zune.h#L603) | [src/search.c:14](../src/search.c#L14) |
+| `zune_find_video()` | [include/zune.h:610](../include/zune.h#L610) | [src/search.c:40](../src/search.c#L40) |
+| `zune_find_photo()` | [include/zune.h:614](../include/zune.h#L614) | [src/search.c:57](../src/search.c#L57) |
+| `zune_get_videos()` | [include/zune.h:639](../include/zune.h#L639) | [src/video.c:221](../src/video.c#L221) |
+| `zune_free_videos()` | [include/zune.h:640](../include/zune.h#L640) | [src/video.c:340](../src/video.c#L340) |
+| `zune_smuggle_video_named()` | [include/zune.h:658](../include/zune.h#L658) | [src/video.c:350](../src/video.c#L350) |
+| `zune_smuggle_movie()` | [include/zune.h:673](../include/zune.h#L673) | [src/video.c:395](../src/video.c#L395) |
+| `zune_get_series_info()` | [include/zune.h:681](../include/zune.h#L681) | [src/video.c:419](../src/video.c#L419) |
+| `zune_smuggle_episode()` | [include/zune.h:688](../include/zune.h#L688) | [src/video.c:473](../src/video.c#L473) |
+| `zune_smuggle_clip()` | [include/zune.h:696](../include/zune.h#L696) | [src/video.c:518](../src/video.c#L518) |
+| `zune_smuggle_other()` | [include/zune.h:702](../include/zune.h#L702) | [src/video.c:542](../src/video.c#L542) |
+| `zune_purge_video()` | [include/zune.h:708](../include/zune.h#L708) | [src/video.c:565](../src/video.c#L565) |
+| `zune_extract_video()` | [include/zune.h:711](../include/zune.h#L711) | [src/video.c:582](../src/video.c#L582) |
+| `zune_get_photos()` | [include/zune.h:730](../include/zune.h#L730) | [src/photo.c:139](../src/photo.c#L139) |
+| `zune_free_photos()` | [include/zune.h:731](../include/zune.h#L731) | [src/photo.c:215](../src/photo.c#L215) |
+| `zune_get_dimensions()` | [include/zune.h:735](../include/zune.h#L735) | [src/photo.c:222](../src/photo.c#L222) |
+| `zune_get_photo_albums()` | [include/zune.h:739](../include/zune.h#L739) | [src/photo.c:260](../src/photo.c#L260) |
+| `zune_free_photo_albums()` | [include/zune.h:742](../include/zune.h#L742) | [src/photo.c:314](../src/photo.c#L314) |
+| `zune_arm_photo()` | [include/zune.h:747](../include/zune.h#L747) | [src/photo.c:331](../src/photo.c#L331) |
+| `zune_smuggle_photo()` | [include/zune.h:752](../include/zune.h#L752) | [src/photo.c:374](../src/photo.c#L374) |
+| `zune_purge_photo()` | [include/zune.h:756](../include/zune.h#L756) | [src/photo.c:497](../src/photo.c#L497) |
+| `zune_extract_photo()` | [include/zune.h:759](../include/zune.h#L759) | [src/photo.c:514](../src/photo.c#L514) |
+| `zune_get_playlists()` | [include/zune.h:772](../include/zune.h#L772) | [src/playlist.c:13](../src/playlist.c#L13) |
+| `zune_free_playlists()` | [include/zune.h:773](../include/zune.h#L773) | [src/playlist.c:98](../src/playlist.c#L98) |
+| `zune_forge_playlist()` | [include/zune.h:776](../include/zune.h#L776) | [src/playlist.c:125](../src/playlist.c#L125) |
+| `zune_rewire_playlist()` | [include/zune.h:780](../include/zune.h#L780) | [src/playlist.c:199](../src/playlist.c#L199) |
+| `zune_purge_playlist()` | [include/zune.h:785](../include/zune.h#L785) | [src/playlist.c:230](../src/playlist.c#L230) |
+| `zune_forge_album()` | [include/zune.h:796](../include/zune.h#L796) | [src/album.c:45](../src/album.c#L45) |
+| `zune_rewire_album()` | [include/zune.h:805](../include/zune.h#L805) | [src/album.c:163](../src/album.c#L163) |
+| `zune_forge_artist()` | [include/zune.h:815](../include/zune.h#L815) | [src/album.c:278](../src/album.c#L278) |
+| `zune_link_artist()` | [include/zune.h:819](../include/zune.h#L819) | [src/album.c:377](../src/album.c#L377) |
+| `zune_get_albums()` | [include/zune.h:831](../include/zune.h#L831) | [src/album.c:395](../src/album.c#L395) |
+| `zune_get_albums_checked()` | [include/zune.h:836](../include/zune.h#L836) | [src/hd_artwork.c:879](../src/hd_artwork.c#L879) |
+| `zune_free_albums()` | [include/zune.h:839](../include/zune.h#L839) | [src/album.c:477](../src/album.c#L477) |
+| `zune_get_orphan_tracks()` | [include/zune.h:853](../include/zune.h#L853) | [src/album.c:522](../src/album.c#L522) |
+| `zune_rewire_track()` | [include/zune.h:860](../include/zune.h#L860) | [src/album.c:676](../src/album.c#L676) |
+| `zune_get_podcast_series()` | [include/zune.h:882](../include/zune.h#L882) | [src/podcast.c:94](../src/podcast.c#L94) |
+| `zune_free_podcast_series()` | [include/zune.h:883](../include/zune.h#L883) | [src/podcast.c:85](../src/podcast.c#L85) |
+| `zune_get_podcast_episodes()` | [include/zune.h:898](../include/zune.h#L898) | [src/spoken_inventory.c:98](../src/spoken_inventory.c#L98) |
+| `zune_free_podcast_episodes()` | [include/zune.h:899](../include/zune.h#L899) | [src/spoken_inventory.c:89](../src/spoken_inventory.c#L89) |
+| `zune_get_podcast_episode_sources()` | [include/zune.h:913](../include/zune.h#L913) | [src/podcast.c:522](../src/podcast.c#L522) |
+| `zune_free_podcast_episode_sources()` | [include/zune.h:914](../include/zune.h#L914) | [src/podcast.c:515](../src/podcast.c#L515) |
+| `zune_get_podcast_states()` | [include/zune.h:934](../include/zune.h#L934) | [src/podcast_state.c:151](../src/podcast_state.c#L151) |
+| `zune_free_podcast_states()` | [include/zune.h:935](../include/zune.h#L935) | [src/podcast_state.c:144](../src/podcast_state.c#L144) |
+| `zune_forge_podcast_series()` | [include/zune.h:946](../include/zune.h#L946) | [src/podcast.c:277](../src/podcast.c#L277) |
+| `zune_smuggle_podcast_episode()` | [include/zune.h:976](../include/zune.h#L976) | [src/podcast.c:331](../src/podcast.c#L331) |
+| `zune_find_podcast_episode()` | [include/zune.h:985](../include/zune.h#L985) | [src/podcast.c:430](../src/podcast.c#L430) |
+| `zune_get_audiobook_parts()` | [include/zune.h:1000](../include/zune.h#L1000) | [src/spoken_inventory.c:140](../src/spoken_inventory.c#L140) |
+| `zune_free_audiobook_parts()` | [include/zune.h:1001](../include/zune.h#L1001) | [src/spoken_inventory.c:131](../src/spoken_inventory.c#L131) |
+| `zune_find_audiobook_part()` | [include/zune.h:1014](../include/zune.h#L1014) | [src/audiobook.c:132](../src/audiobook.c#L132) |
+| `zune_smuggle_audiobook_part()` | [include/zune.h:1023](../include/zune.h#L1023) | [src/audiobook.c:215](../src/audiobook.c#L215) |
+| `zune_brand()` | [include/zune.h:1030](../include/zune.h#L1030) | [src/thumbnail.c:16](../src/thumbnail.c#L16) |
+| `zune_get_brand_limits()` | [include/zune.h:1039](../include/zune.h#L1039) | [src/thumbnail.c:91](../src/thumbnail.c#L91) |
+| `zune_grab_thumb()` | [include/zune.h:1046](../include/zune.h#L1046) | [src/thumbnail.c:140](../src/thumbnail.c#L140) |
+| `zune_grab_photo_thumb()` | [include/zune.h:1052](../include/zune.h#L1052) | [src/thumbnail.c:174](../src/thumbnail.c#L174) |
+| `zune_arm_audio()` | [include/zune.h:1061](../include/zune.h#L1061) | [src/transcode.c:51](../src/transcode.c#L51) |
+| `zune_retag()` | [include/zune.h:1066](../include/zune.h#L1066) | [src/transcode.c:83](../src/transcode.c#L83) |
+| `zune_arm_video()` | [include/zune.h:1071](../include/zune.h#L1071) | [src/transcode.c:235](../src/transcode.c#L235) |
+| `zune_arm_episode()` | [include/zune.h:1075](../include/zune.h#L1075) | [src/transcode.c:241](../src/transcode.c#L241) |
+| `zune_infiltrate_legacy()` | [include/zune.h:1091](../include/zune.h#L1091) | [src/zmdb.c:880](../src/zmdb.c#L880) |
+| `zune_free_library()` | [include/zune.h:1093](../include/zune.h#L1093) | [src/zmdb.c:1305](../src/zmdb.c#L1305) |
+| `zune_finalize()` | [include/zune.h:1100](../include/zune.h#L1100) | [src/finalize.c:13](../src/finalize.c#L13) |
+| `zune_decode_filename()` | [include/zune.h:1107](../include/zune.h#L1107) | [src/util.c:446](../src/util.c#L446) |
+| `zune_snap_thumb()` | [include/zune.h:1115](../include/zune.h#L1115) | [src/util.c:517](../src/util.c#L517) |
+| `zune_probe()` | [include/zune.h:1139](../include/zune.h#L1139) | [src/util.c:792](../src/util.c#L792)<br>[src/util.c:882](../src/util.c#L882) |
+| `zune_free_metadata()` | [include/zune.h:1140](../include/zune.h#L1140) | [src/util.c:986](../src/util.c#L986) |
+| `zune_smuggle_track_ex()` | [include/zune.h:1149](../include/zune.h#L1149) | [src/track.c:323](../src/track.c#L323) |
+| `zune_infiltrate()` | [include/zune.h:1196](../include/zune.h#L1196) | [src/zmdb.c:1049](../src/zmdb.c#L1049) |
+| `zune_free_scan()` | [include/zune.h:1199](../include/zune.h#L1199) | [src/zmdb.c:1093](../src/zmdb.c#L1093) |
+| `zune_dump_raw()` | [include/zune.h:1205](../include/zune.h#L1205) | [src/zmdb.c:1139](../src/zmdb.c#L1139) |
+| `zune_infiltrate_deep()` | [include/zune.h:1210](../include/zune.h#L1210) | [src/zmdb.c:1171](../src/zmdb.c#L1171) |
+| `zune_get_error()` | [include/zune.h:1220](../include/zune.h#L1220) | [src/device.c:28](../src/device.c#L28) |
 
 ## Library definitions
 
-487 function definitions, including conditional alternatives. `public` means
+598 function definitions, including conditional alternatives. `public` means
 declared in `include/zune.h`; `internal` means a non-static implementation
 symbol outside that API; `static` means file-local or header-inline.
 
@@ -169,15 +185,22 @@ symbol outside that API; `static` means file-local or header-inline.
 
 | Function | Scope | Definition |
 |---|---|---|
-| `zune_forge_failed()` | internal | [src/album.c:17](../src/album.c#L17) |
-| `zune_forge_album()` | public | [src/album.c:32](../src/album.c#L32) |
-| `zune_rewire_album()` | public | [src/album.c:150](../src/album.c#L150) |
-| `artist_name_equal()` | static | [src/album.c:205](../src/album.c#L205) |
-| `find_artist()` | static | [src/album.c:224](../src/album.c#L224) |
-| `zune_forge_artist()` | public | [src/album.c:246](../src/album.c#L246) |
-| `zune_link_artist()` | public | [src/album.c:342](../src/album.c#L342) |
-| `zune_get_albums()` | public | [src/album.c:360](../src/album.c#L360) |
-| `zune_free_albums()` | public | [src/album.c:442](../src/album.c#L442) |
+| `zune_artist_index_invalidate()` | internal | [src/album.c:21](../src/album.c#L21) |
+| `zune_forge_failed()` | internal | [src/album.c:27](../src/album.c#L27) |
+| `zune_forge_album()` | public | [src/album.c:45](../src/album.c#L45) |
+| `zune_rewire_album()` | public | [src/album.c:163](../src/album.c#L163) |
+| `artist_name_equal()` | static | [src/album.c:218](../src/album.c#L218) |
+| `find_artist()` | static | [src/album.c:243](../src/album.c#L243) |
+| `artist_index_note_created()` | static | [src/album.c:261](../src/album.c#L261) |
+| `zune_forge_artist()` | public | [src/album.c:278](../src/album.c#L278) |
+| `zune_link_artist()` | public | [src/album.c:377](../src/album.c#L377) |
+| `zune_get_albums()` | public | [src/album.c:395](../src/album.c#L395) |
+| `zune_free_albums()` | public | [src/album.c:477](../src/album.c#L477) |
+| `orphan_compare_id()` | static | [src/album.c:494](../src/album.c#L494) |
+| `orphan_text()` | static | [src/album.c:500](../src/album.c#L500) |
+| `orphan_number()` | static | [src/album.c:513](../src/album.c#L513) |
+| `zune_get_orphan_tracks()` | public | [src/album.c:522](../src/album.c#L522) |
+| `zune_rewire_track()` | public | [src/album.c:676](../src/album.c#L676) |
 
 ### src/audiobook.c
 
@@ -208,38 +231,38 @@ symbol outside that API; `static` means file-local or header-inline.
 
 | Function | Scope | Definition |
 |---|---|---|
-| `zune_set_error()` | internal | [src/device.c:14](../src/device.c#L14) |
-| `zune_clear_error()` | internal | [src/device.c:23](../src/device.c#L23) |
-| `zune_get_error()` | public | [src/device.c:27](../src/device.c#L27) |
-| `zune_dossier()` | public | [src/device.c:36](../src/device.c#L36) |
-| `breach_open()` | static | [src/device.c:46](../src/device.c#L46) |
-| `breach_session()` | static | [src/device.c:82](../src/device.c#L82) |
-| `breach_auth()` | static | [src/device.c:119](../src/device.c#L119) |
-| `breach_identify()` | static | [src/device.c:155](../src/device.c#L155) |
-| `breach_storage()` | static | [src/device.c:227](../src/device.c#L227) |
-| `zune_breach()` | public | [src/device.c:250](../src/device.c#L250) |
-| `zune_sever()` | public | [src/device.c:290](../src/device.c#L290) |
-| `zune_go_dark()` | public | [src/device.c:311](../src/device.c#L311) |
-| `zune_get_name()` | public | [src/device.c:317](../src/device.c#L317) |
-| `zune_get_model()` | public | [src/device.c:321](../src/device.c#L321) |
-| `zune_get_serial()` | public | [src/device.c:325](../src/device.c#L325) |
-| `zune_get_battery()` | public | [src/device.c:329](../src/device.c#L329) |
-| `zune_get_capacity()` | public | [src/device.c:333](../src/device.c#L333) |
-| `zune_get_headroom()` | public | [src/device.c:337](../src/device.c#L337) |
-| `zune_refresh_storage()` | public | [src/device.c:346](../src/device.c#L346) |
-| `zune_identify()` | public | [src/device.c:364](../src/device.c#L364) |
-| `zune_get_family()` | public | [src/device.c:395](../src/device.c#L395) |
-| `zune_is_hdd()` | public | [src/device.c:406](../src/device.c#L406) |
-| `zune_is_live()` | public | [src/device.c:414](../src/device.c#L414) |
-| `zune_forge_folder()` | public | [src/device.c:423](../src/device.c#L423) |
-| `zune_get_folders()` | public | [src/device.c:435](../src/device.c#L435) |
-| `zune_free_folders()` | public | [src/device.c:496](../src/device.c#L496) |
-| `zune_abort()` | public | [src/device.c:504](../src/device.c#L504) |
-| `zune_is_aborted()` | public | [src/device.c:508](../src/device.c#L508) |
-| `zune_clear_abort()` | public | [src/device.c:512](../src/device.c#L512) |
-| `zune_autopsy()` | public | [src/device.c:518](../src/device.c#L518) |
-| `zune_autopsy_name()` | public | [src/device.c:522](../src/device.c#L522) |
-| `zune_rename()` | public | [src/device.c:557](../src/device.c#L557) |
+| `zune_set_error()` | internal | [src/device.c:15](../src/device.c#L15) |
+| `zune_clear_error()` | internal | [src/device.c:24](../src/device.c#L24) |
+| `zune_get_error()` | public | [src/device.c:28](../src/device.c#L28) |
+| `zune_dossier()` | public | [src/device.c:37](../src/device.c#L37) |
+| `breach_open()` | static | [src/device.c:47](../src/device.c#L47) |
+| `breach_session()` | static | [src/device.c:83](../src/device.c#L83) |
+| `breach_auth()` | static | [src/device.c:120](../src/device.c#L120) |
+| `breach_identify()` | static | [src/device.c:156](../src/device.c#L156) |
+| `breach_storage()` | static | [src/device.c:228](../src/device.c#L228) |
+| `zune_breach()` | public | [src/device.c:251](../src/device.c#L251) |
+| `zune_sever()` | public | [src/device.c:291](../src/device.c#L291) |
+| `zune_go_dark()` | public | [src/device.c:313](../src/device.c#L313) |
+| `zune_get_name()` | public | [src/device.c:319](../src/device.c#L319) |
+| `zune_get_model()` | public | [src/device.c:323](../src/device.c#L323) |
+| `zune_get_serial()` | public | [src/device.c:327](../src/device.c#L327) |
+| `zune_get_battery()` | public | [src/device.c:331](../src/device.c#L331) |
+| `zune_get_capacity()` | public | [src/device.c:335](../src/device.c#L335) |
+| `zune_get_headroom()` | public | [src/device.c:339](../src/device.c#L339) |
+| `zune_refresh_storage()` | public | [src/device.c:348](../src/device.c#L348) |
+| `zune_identify()` | public | [src/device.c:366](../src/device.c#L366) |
+| `zune_get_family()` | public | [src/device.c:397](../src/device.c#L397) |
+| `zune_is_hdd()` | public | [src/device.c:408](../src/device.c#L408) |
+| `zune_is_live()` | public | [src/device.c:416](../src/device.c#L416) |
+| `zune_forge_folder()` | public | [src/device.c:425](../src/device.c#L425) |
+| `zune_get_folders()` | public | [src/device.c:437](../src/device.c#L437) |
+| `zune_free_folders()` | public | [src/device.c:498](../src/device.c#L498) |
+| `zune_abort()` | public | [src/device.c:506](../src/device.c#L506) |
+| `zune_is_aborted()` | public | [src/device.c:510](../src/device.c#L510) |
+| `zune_clear_abort()` | public | [src/device.c:514](../src/device.c#L514) |
+| `zune_autopsy()` | public | [src/device.c:520](../src/device.c#L520) |
+| `zune_autopsy_name()` | public | [src/device.c:524](../src/device.c#L524) |
+| `zune_rename()` | public | [src/device.c:559](../src/device.c#L559) |
 
 ### src/devinfo.c
 
@@ -268,33 +291,58 @@ symbol outside that API; `static` means file-local or header-inline.
 
 | Function | Scope | Definition |
 |---|---|---|
-| `zune_finalize()` | public | [src/finalize.c:12](../src/finalize.c#L12) |
-| `zune_rename_item()` | public | [src/finalize.c:50](../src/finalize.c#L50) |
-| `zune_sync_notify()` | public | [src/finalize.c:85](../src/finalize.c#L85) |
+| `zune_finalize()` | public | [src/finalize.c:13](../src/finalize.c#L13) |
+| `zune_rename_item()` | public | [src/finalize.c:54](../src/finalize.c#L54) |
+| `zune_sync_notify()` | public | [src/finalize.c:91](../src/finalize.c#L91) |
 
 ### src/hd_artwork.c
 
 | Function | Scope | Definition |
 |---|---|---|
-| `hd_guid()` | static | [src/hd_artwork.c:15](../src/hd_artwork.c#L15) |
-| `hd_name()` | static | [src/hd_artwork.c:37](../src/hd_artwork.c#L37) |
-| `hd_sink_emit()` | static | [src/hd_artwork.c:45](../src/hd_artwork.c#L45) |
-| `hd_prepare()` | static | [src/hd_artwork.c:49](../src/hd_artwork.c#L49) |
-| `zune_hd_art_validate()` | public | [src/hd_artwork.c:79](../src/hd_artwork.c#L79) |
-| `hd_progress()` | static | [src/hd_artwork.c:103](../src/hd_artwork.c#L103) |
-| `hd_public_emit()` | static | [src/hd_artwork.c:117](../src/hd_artwork.c#L117) |
-| `hd_public_ready()` | static | [src/hd_artwork.c:122](../src/hd_artwork.c#L122) |
-| `hd_complete()` | static | [src/hd_artwork.c:136](../src/hd_artwork.c#L136) |
-| `hd_public_packet()` | static | [src/hd_artwork.c:148](../src/hd_artwork.c#L148) |
-| `hd_public_tick()` | static | [src/hd_artwork.c:154](../src/hd_artwork.c#L154) |
-| `zune_hd_art_serve()` | public | [src/hd_artwork.c:162](../src/hd_artwork.c#L162) |
-| `hd_equal_name()` | static | [src/hd_artwork.c:221](../src/hd_artwork.c#L221) |
-| `hd_read_name()` | static | [src/hd_artwork.c:239](../src/hd_artwork.c#L239) |
-| `hd_name_wire()` | static | [src/hd_artwork.c:255](../src/hd_artwork.c#L255) |
-| `hd_prop()` | static | [src/hd_artwork.c:274](../src/hd_artwork.c#L274) |
-| `hd_artist_parent()` | static | [src/hd_artwork.c:283](../src/hd_artwork.c#L283) |
-| `zune_hd_art_ensure_artist()` | public | [src/hd_artwork.c:311](../src/hd_artwork.c#L311) |
-| `zune_get_albums_checked()` | public | [src/hd_artwork.c:386](../src/hd_artwork.c#L386) |
+| `hd_guid()` | static | [src/hd_artwork.c:16](../src/hd_artwork.c#L16) |
+| `hd_name()` | static | [src/hd_artwork.c:38](../src/hd_artwork.c#L38) |
+| `hd_sink_emit()` | static | [src/hd_artwork.c:46](../src/hd_artwork.c#L46) |
+| `hd_prepare()` | static | [src/hd_artwork.c:50](../src/hd_artwork.c#L50) |
+| `zune_hd_art_validate()` | public | [src/hd_artwork.c:80](../src/hd_artwork.c#L80) |
+| `hd_progress()` | static | [src/hd_artwork.c:111](../src/hd_artwork.c#L111) |
+| `hd_public_emit()` | static | [src/hd_artwork.c:125](../src/hd_artwork.c#L125) |
+| `hd_public_ready()` | static | [src/hd_artwork.c:130](../src/hd_artwork.c#L130) |
+| `hd_complete()` | static | [src/hd_artwork.c:147](../src/hd_artwork.c#L147) |
+| `hd_log_requests()` | static | [src/hd_artwork.c:191](../src/hd_artwork.c#L191) |
+| `hd_public_packet()` | static | [src/hd_artwork.c:207](../src/hd_artwork.c#L207) |
+| `hd_reply_text()` | static | [src/hd_artwork.c:216](../src/hd_artwork.c#L216) |
+| `hd_log_control()` | static | [src/hd_artwork.c:228](../src/hd_artwork.c#L228) |
+| `hd_public_tick()` | static | [src/hd_artwork.c:241](../src/hd_artwork.c#L241) |
+| `hd_pause()` | static | [src/hd_artwork.c:266](../src/hd_artwork.c#L266) |
+| `hd_other_result()` | static | [src/hd_artwork.c:280](../src/hd_artwork.c#L280) |
+| `zune_hd_art_serve()` | public | [src/hd_artwork.c:302](../src/hd_artwork.c#L302) |
+| `zune_hd_art_serve_with()` | public | [src/hd_artwork.c:310](../src/hd_artwork.c#L310) |
+| `hd_equal_name()` | static | [src/hd_artwork.c:454](../src/hd_artwork.c#L454) |
+| `hd_read_name()` | static | [src/hd_artwork.c:472](../src/hd_artwork.c#L472) |
+| `hd_name_wire()` | static | [src/hd_artwork.c:488](../src/hd_artwork.c#L488) |
+| `hd_prop()` | static | [src/hd_artwork.c:507](../src/hd_artwork.c#L507) |
+| `hd_artist_read()` | static | [src/hd_artwork.c:515](../src/hd_artwork.c#L515) |
+| `hd_artist_parent()` | static | [src/hd_artwork.c:527](../src/hd_artwork.c#L527) |
+| `zune_hd_art_ensure_artist()` | public | [src/hd_artwork.c:557](../src/hd_artwork.c#L557) |
+| `hd_snapshot_export()` | static | [src/hd_artwork.c:672](../src/hd_artwork.c#L672) |
+| `hd_snapshot_import()` | static | [src/hd_artwork.c:681](../src/hd_artwork.c#L681) |
+| `hd_existing_ready()` | static | [src/hd_artwork.c:696](../src/hd_artwork.c#L696) |
+| `hd_existing_failure()` | static | [src/hd_artwork.c:704](../src/hd_artwork.c#L704) |
+| `hd_existing_inventory_ex()` | static | [src/hd_artwork.c:712](../src/hd_artwork.c#L712) |
+| `hd_existing_inventory()` | static | [src/hd_artwork.c:732](../src/hd_artwork.c#L732) |
+| `zune_hd_art_inspect_artist()` | public | [src/hd_artwork.c:738](../src/hd_artwork.c#L738) |
+| `hd_enroll_write_allowed()` | static | [src/hd_artwork.c:774](../src/hd_artwork.c#L774) |
+| `zune_hd_art_enroll_artist()` | public | [src/hd_artwork.c:780](../src/hd_artwork.c#L780) |
+| `zune_hd_art_reindex()` | public | [src/hd_artwork.c:843](../src/hd_artwork.c#L843) |
+| `zune_get_albums_checked()` | public | [src/hd_artwork.c:879](../src/hd_artwork.c#L879) |
+| `zune_hd_art_list_artists()` | public | [src/hd_artwork.c:937](../src/hd_artwork.c#L937) |
+| `zune_hd_art_free_artists()` | public | [src/hd_artwork.c:966](../src/hd_artwork.c#L966) |
+| `zune_hd_art_replace_plan()` | public | [src/hd_artwork.c:968](../src/hd_artwork.c#L968) |
+| `zune_hd_art_replace_plan_many()` | public | [src/hd_artwork.c:985](../src/hd_artwork.c#L985) |
+| `zune_hd_art_free_plan()` | public | [src/hd_artwork.c:1003](../src/hd_artwork.c#L1003) |
+| `zune_hd_art_read_plan()` | public | [src/hd_artwork.c:1005](../src/hd_artwork.c#L1005) |
+| `zune_hd_art_replace_run()` | public | [src/hd_artwork.c:1020](../src/hd_artwork.c#L1020) |
+| `zune_hd_art_replace_run_many()` | public | [src/hd_artwork.c:1035](../src/hd_artwork.c#L1035) |
 
 ### src/mtp.c
 
@@ -396,61 +444,61 @@ symbol outside that API; `static` means file-local or header-inline.
 
 | Function | Scope | Definition |
 |---|---|---|
-| `zune_free_folder_cache()` | internal | [src/photo.c:24](../src/photo.c#L24) |
-| `folder_cache_insert()` | static | [src/photo.c:36](../src/photo.c#L36) |
-| `folder_cache_lookup()` | static | [src/photo.c:45](../src/photo.c#L45) |
-| `folder_cache_count()` | static | [src/photo.c:53](../src/photo.c#L53) |
-| `zune_cache_folder_names()` | internal | [src/photo.c:68](../src/photo.c#L68) |
-| `folder_cache_find()` | static | [src/photo.c:104](../src/photo.c#L104) |
-| `file_is_jpeg()` | static | [src/photo.c:112](../src/photo.c#L112) |
-| `is_picture_format()` | static | [src/photo.c:127](../src/photo.c#L127) |
-| `zune_get_photos()` | public | [src/photo.c:138](../src/photo.c#L138) |
-| `zune_free_photos()` | public | [src/photo.c:214](../src/photo.c#L214) |
-| `zune_get_dimensions()` | public | [src/photo.c:221](../src/photo.c#L221) |
-| `zune_get_photo_albums()` | public | [src/photo.c:259](../src/photo.c#L259) |
-| `zune_free_photo_albums()` | public | [src/photo.c:313](../src/photo.c#L313) |
-| `zune_arm_photo()` | public | [src/photo.c:330](../src/photo.c#L330) |
-| `zune_smuggle_photo()` | public | [src/photo.c:373](../src/photo.c#L373) |
-| `zune_purge_photo()` | public | [src/photo.c:496](../src/photo.c#L496) |
-| `zune_extract_photo()` | public | [src/photo.c:512](../src/photo.c#L512) |
+| `zune_free_folder_cache()` | internal | [src/photo.c:25](../src/photo.c#L25) |
+| `folder_cache_insert()` | static | [src/photo.c:37](../src/photo.c#L37) |
+| `folder_cache_lookup()` | static | [src/photo.c:46](../src/photo.c#L46) |
+| `folder_cache_count()` | static | [src/photo.c:54](../src/photo.c#L54) |
+| `zune_cache_folder_names()` | internal | [src/photo.c:69](../src/photo.c#L69) |
+| `folder_cache_find()` | static | [src/photo.c:105](../src/photo.c#L105) |
+| `file_is_jpeg()` | static | [src/photo.c:113](../src/photo.c#L113) |
+| `is_picture_format()` | static | [src/photo.c:128](../src/photo.c#L128) |
+| `zune_get_photos()` | public | [src/photo.c:139](../src/photo.c#L139) |
+| `zune_free_photos()` | public | [src/photo.c:215](../src/photo.c#L215) |
+| `zune_get_dimensions()` | public | [src/photo.c:222](../src/photo.c#L222) |
+| `zune_get_photo_albums()` | public | [src/photo.c:260](../src/photo.c#L260) |
+| `zune_free_photo_albums()` | public | [src/photo.c:314](../src/photo.c#L314) |
+| `zune_arm_photo()` | public | [src/photo.c:331](../src/photo.c#L331) |
+| `zune_smuggle_photo()` | public | [src/photo.c:374](../src/photo.c#L374) |
+| `zune_purge_photo()` | public | [src/photo.c:497](../src/photo.c#L497) |
+| `zune_extract_photo()` | public | [src/photo.c:514](../src/photo.c#L514) |
 
 ### src/playlist.c
 
 | Function | Scope | Definition |
 |---|---|---|
-| `zune_get_playlists()` | public | [src/playlist.c:12](../src/playlist.c#L12) |
-| `zune_free_playlists()` | public | [src/playlist.c:97](../src/playlist.c#L97) |
-| `zune_forge_playlist()` | public | [src/playlist.c:124](../src/playlist.c#L124) |
-| `zune_rewire_playlist()` | public | [src/playlist.c:198](../src/playlist.c#L198) |
-| `zune_purge_playlist()` | public | [src/playlist.c:229](../src/playlist.c#L229) |
+| `zune_get_playlists()` | public | [src/playlist.c:13](../src/playlist.c#L13) |
+| `zune_free_playlists()` | public | [src/playlist.c:98](../src/playlist.c#L98) |
+| `zune_forge_playlist()` | public | [src/playlist.c:125](../src/playlist.c#L125) |
+| `zune_rewire_playlist()` | public | [src/playlist.c:199](../src/playlist.c#L199) |
+| `zune_purge_playlist()` | public | [src/playlist.c:230](../src/playlist.c#L230) |
 
 ### src/podcast.c
 
 | Function | Scope | Definition |
 |---|---|---|
-| `podcast_ready()` | static | [src/podcast.c:15](../src/podcast.c#L15) |
-| `podcast_text_valid()` | static | [src/podcast.c:23](../src/podcast.c#L23) |
-| `podcast_filename_valid()` | static | [src/podcast.c:44](../src/podcast.c#L44) |
-| `podcast_read_text()` | static | [src/podcast.c:54](../src/podcast.c#L54) |
-| `zune_free_podcast_series()` | public | [src/podcast.c:84](../src/podcast.c#L84) |
-| `zune_get_podcast_series()` | public | [src/podcast.c:93](../src/podcast.c#L93) |
-| `podcast_preflight()` | static | [src/podcast.c:123](../src/podcast.c#L123) |
-| `podcast_date_readback()` | static | [src/podcast.c:141](../src/podcast.c#L141) |
-| `podcast_title_filename()` | static | [src/podcast.c:159](../src/podcast.c#L159) |
-| `podcast_log_filename()` | static | [src/podcast.c:170](../src/podcast.c#L170) |
-| `podcast_verify_properties()` | static | [src/podcast.c:190](../src/podcast.c#L190) |
-| `podcast_cleanup()` | static | [src/podcast.c:262](../src/podcast.c#L262) |
-| `zune_forge_podcast_series()` | public | [src/podcast.c:275](../src/podcast.c#L275) |
-| `podcast_date_valid()` | static | [src/podcast.c:312](../src/podcast.c#L312) |
-| `zune_smuggle_podcast_episode()` | public | [src/podcast.c:329](../src/podcast.c#L329) |
-| `zune_find_podcast_episode()` | public | [src/podcast.c:428](../src/podcast.c#L428) |
-| `podcast_series_by_id()` | static | [src/podcast.c:485](../src/podcast.c#L485) |
-| `podcast_series_by_feed()` | static | [src/podcast.c:491](../src/podcast.c#L491) |
-| `podcast_source_by_identity()` | static | [src/podcast.c:496](../src/podcast.c#L496) |
-| `podcast_source_by_id()` | static | [src/podcast.c:502](../src/podcast.c#L502) |
-| `podcast_u32_order()` | static | [src/podcast.c:508](../src/podcast.c#L508) |
-| `zune_free_podcast_episode_sources()` | public | [src/podcast.c:513](../src/podcast.c#L513) |
-| `zune_get_podcast_episode_sources()` | public | [src/podcast.c:520](../src/podcast.c#L520) |
+| `podcast_ready()` | static | [src/podcast.c:16](../src/podcast.c#L16) |
+| `podcast_text_valid()` | static | [src/podcast.c:24](../src/podcast.c#L24) |
+| `podcast_filename_valid()` | static | [src/podcast.c:45](../src/podcast.c#L45) |
+| `podcast_read_text()` | static | [src/podcast.c:55](../src/podcast.c#L55) |
+| `zune_free_podcast_series()` | public | [src/podcast.c:85](../src/podcast.c#L85) |
+| `zune_get_podcast_series()` | public | [src/podcast.c:94](../src/podcast.c#L94) |
+| `podcast_preflight()` | static | [src/podcast.c:124](../src/podcast.c#L124) |
+| `podcast_date_readback()` | static | [src/podcast.c:142](../src/podcast.c#L142) |
+| `podcast_title_filename()` | static | [src/podcast.c:160](../src/podcast.c#L160) |
+| `podcast_log_filename()` | static | [src/podcast.c:171](../src/podcast.c#L171) |
+| `podcast_verify_properties()` | static | [src/podcast.c:191](../src/podcast.c#L191) |
+| `podcast_cleanup()` | static | [src/podcast.c:263](../src/podcast.c#L263) |
+| `zune_forge_podcast_series()` | public | [src/podcast.c:277](../src/podcast.c#L277) |
+| `podcast_date_valid()` | static | [src/podcast.c:314](../src/podcast.c#L314) |
+| `zune_smuggle_podcast_episode()` | public | [src/podcast.c:331](../src/podcast.c#L331) |
+| `zune_find_podcast_episode()` | public | [src/podcast.c:430](../src/podcast.c#L430) |
+| `podcast_series_by_id()` | static | [src/podcast.c:487](../src/podcast.c#L487) |
+| `podcast_series_by_feed()` | static | [src/podcast.c:493](../src/podcast.c#L493) |
+| `podcast_source_by_identity()` | static | [src/podcast.c:498](../src/podcast.c#L498) |
+| `podcast_source_by_id()` | static | [src/podcast.c:504](../src/podcast.c#L504) |
+| `podcast_u32_order()` | static | [src/podcast.c:510](../src/podcast.c#L510) |
+| `zune_free_podcast_episode_sources()` | public | [src/podcast.c:515](../src/podcast.c#L515) |
+| `zune_get_podcast_episode_sources()` | public | [src/podcast.c:522](../src/podcast.c#L522) |
 
 ### src/podcast_state.c
 
@@ -467,25 +515,32 @@ symbol outside that API; `static` means file-local or header-inline.
 
 | Function | Scope | Definition |
 |---|---|---|
-| `ptp_usb_write_timeout()` | static | [src/ptp.c:64](../src/ptp.c#L64) |
-| `ptp_usb_write()` | static | [src/ptp.c:83](../src/ptp.c#L83) |
-| `ptp_usb_read_timeout()` | static | [src/ptp.c:96](../src/ptp.c#L96) |
-| `ptp_usb_read()` | static | [src/ptp.c:113](../src/ptp.c#L113) |
-| `ptp_cancel_transaction()` | static | [src/ptp.c:129](../src/ptp.c#L129) |
-| `ptp_send_command()` | static | [src/ptp.c:194](../src/ptp.c#L194) |
-| `ptp_source_bytes()` | static | [src/ptp.c:246](../src/ptp.c#L246) |
-| `ptp_send_data()` | static | [src/ptp.c:277](../src/ptp.c#L277) |
-| `ptp_recv_data()` | static | [src/ptp.c:495](../src/ptp.c#L495) |
-| `ptp_recv_response_timeout()` | static | [src/ptp.c:687](../src/ptp.c#L687) |
-| `ptp_recv_response()` | static | [src/ptp.c:782](../src/ptp.c#L782) |
-| `ptp_session_init()` | internal | [src/ptp.c:800](../src/ptp.c#L800) |
-| `ptp_open_session()` | internal | [src/ptp.c:819](../src/ptp.c#L819) |
-| `ptp_close_session()` | internal | [src/ptp.c:882](../src/ptp.c#L882) |
-| `ptp_transaction_with()` | static | [src/ptp.c:931](../src/ptp.c#L931) |
-| `ptp_transaction()` | internal | [src/ptp.c:1016](../src/ptp.c#L1016) |
-| `ptp_transaction_file()` | internal | [src/ptp.c:1030](../src/ptp.c#L1030) |
-| `ptp_get_device_prop_value()` | internal | [src/ptp.c:1060](../src/ptp.c#L1060) |
-| `ptp_set_device_prop_value()` | internal | [src/ptp.c:1096](../src/ptp.c#L1096) |
+| `ptp_usb_write_timeout()` | static | [src/ptp.c:83](../src/ptp.c#L83) |
+| `ptp_usb_write()` | static | [src/ptp.c:102](../src/ptp.c#L102) |
+| `ptp_usb_read_timeout()` | static | [src/ptp.c:115](../src/ptp.c#L115) |
+| `ptp_usb_read()` | static | [src/ptp.c:132](../src/ptp.c#L132) |
+| `ptp_reply_wait_ms()` | static | [src/ptp.c:142](../src/ptp.c#L142) |
+| `ptp_now_ms()` | static | [src/ptp.c:151](../src/ptp.c#L151) |
+| `ptp_usb_read_wait()` | static | [src/ptp.c:162](../src/ptp.c#L162) |
+| `ptp_container_plausible()` | static | [src/ptp.c:194](../src/ptp.c#L194) |
+| `ptp_usb_discard()` | static | [src/ptp.c:209](../src/ptp.c#L209) |
+| `ptp_read_own()` | static | [src/ptp.c:233](../src/ptp.c#L233) |
+| `ptp_cancel_transaction()` | static | [src/ptp.c:295](../src/ptp.c#L295) |
+| `ptp_send_command()` | static | [src/ptp.c:360](../src/ptp.c#L360) |
+| `ptp_source_bytes()` | static | [src/ptp.c:412](../src/ptp.c#L412) |
+| `ptp_send_data()` | static | [src/ptp.c:443](../src/ptp.c#L443) |
+| `ptp_recv_data()` | static | [src/ptp.c:661](../src/ptp.c#L661) |
+| `ptp_recv_response_timeout()` | static | [src/ptp.c:858](../src/ptp.c#L858) |
+| `ptp_recv_response()` | static | [src/ptp.c:964](../src/ptp.c#L964) |
+| `ptp_recv_close_response()` | static | [src/ptp.c:973](../src/ptp.c#L973) |
+| `ptp_session_init()` | internal | [src/ptp.c:990](../src/ptp.c#L990) |
+| `ptp_open_session()` | internal | [src/ptp.c:1009](../src/ptp.c#L1009) |
+| `ptp_close_session()` | internal | [src/ptp.c:1072](../src/ptp.c#L1072) |
+| `ptp_transaction_with()` | static | [src/ptp.c:1121](../src/ptp.c#L1121) |
+| `ptp_transaction()` | internal | [src/ptp.c:1216](../src/ptp.c#L1216) |
+| `ptp_transaction_file()` | internal | [src/ptp.c:1230](../src/ptp.c#L1230) |
+| `ptp_get_device_prop_value()` | internal | [src/ptp.c:1260](../src/ptp.c#L1260) |
+| `ptp_set_device_prop_value()` | internal | [src/ptp.c:1296](../src/ptp.c#L1296) |
 
 ### src/search.c
 
@@ -525,25 +580,25 @@ symbol outside that API; `static` means file-local or header-inline.
 
 | Function | Scope | Definition |
 |---|---|---|
-| `read_u32_prop()` | static | [src/track.c:13](../src/track.c#L13) |
-| `read_u16_prop()` | static | [src/track.c:31](../src/track.c#L31) |
-| `zune_get_tracks()` | public | [src/track.c:47](../src/track.c#L47) |
-| `zune_free_tracks()` | public | [src/track.c:170](../src/track.c#L170) |
-| `get_file_size()` | static | [src/track.c:186](../src/track.c#L186) |
-| `format_from_ext()` | static | [src/track.c:196](../src/track.c#L196) |
-| `basename_of()` | static | [src/track.c:207](../src/track.c#L207) |
-| `send_track_internal()` | static | [src/track.c:216](../src/track.c#L216) |
-| `zune_smuggle_track()` | public | [src/track.c:282](../src/track.c#L282) |
-| `zune_smuggle_track_tagged()` | public | [src/track.c:301](../src/track.c#L301) |
-| `zune_smuggle_track_ex()` | public | [src/track.c:322](../src/track.c#L322) |
-| `zune_purge_track()` | public | [src/track.c:358](../src/track.c#L358) |
-| `zune_extract_track()` | public | [src/track.c:375](../src/track.c#L375) |
-| `zune_verify()` | public | [src/track.c:393](../src/track.c#L393) |
-| `zune_get_track_state()` | public | [src/track.c:459](../src/track.c#L459) |
-| `zune_set_track_state()` | public | [src/track.c:502](../src/track.c#L502) |
-| `zune_probe_object()` | public | [src/track.c:540](../src/track.c#L540) |
-| `zune_probe_object_named()` | public | [src/track.c:548](../src/track.c#L548) |
-| `zune_get_item_refs()` | public | [src/track.c:570](../src/track.c#L570) |
+| `read_u32_prop()` | static | [src/track.c:14](../src/track.c#L14) |
+| `read_u16_prop()` | static | [src/track.c:32](../src/track.c#L32) |
+| `zune_get_tracks()` | public | [src/track.c:48](../src/track.c#L48) |
+| `zune_free_tracks()` | public | [src/track.c:171](../src/track.c#L171) |
+| `get_file_size()` | static | [src/track.c:187](../src/track.c#L187) |
+| `format_from_ext()` | static | [src/track.c:197](../src/track.c#L197) |
+| `basename_of()` | static | [src/track.c:208](../src/track.c#L208) |
+| `send_track_internal()` | static | [src/track.c:217](../src/track.c#L217) |
+| `zune_smuggle_track()` | public | [src/track.c:283](../src/track.c#L283) |
+| `zune_smuggle_track_tagged()` | public | [src/track.c:302](../src/track.c#L302) |
+| `zune_smuggle_track_ex()` | public | [src/track.c:323](../src/track.c#L323) |
+| `zune_purge_track()` | public | [src/track.c:359](../src/track.c#L359) |
+| `zune_extract_track()` | public | [src/track.c:377](../src/track.c#L377) |
+| `zune_verify()` | public | [src/track.c:395](../src/track.c#L395) |
+| `zune_get_track_state()` | public | [src/track.c:461](../src/track.c#L461) |
+| `zune_set_track_state()` | public | [src/track.c:504](../src/track.c#L504) |
+| `zune_probe_object()` | public | [src/track.c:542](../src/track.c#L542) |
+| `zune_probe_object_named()` | public | [src/track.c:550](../src/track.c#L550) |
+| `zune_get_item_refs()` | public | [src/track.c:572](../src/track.c#L572) |
 
 ### src/transcode.c
 
@@ -563,9 +618,9 @@ symbol outside that API; `static` means file-local or header-inline.
 
 | Function | Scope | Definition |
 |---|---|---|
-| `source_name()` | static | [src/upload.c:17](../src/upload.c#L17) |
-| `display_name()` | static | [src/upload.c:21](../src/upload.c#L21) |
-| `zune_smuggle_core()` | internal | [src/upload.c:27](../src/upload.c#L27) |
+| `source_name()` | static | [src/upload.c:18](../src/upload.c#L18) |
+| `display_name()` | static | [src/upload.c:22](../src/upload.c#L22) |
+| `zune_smuggle_core()` | internal | [src/upload.c:28](../src/upload.c#L28) |
 
 ### src/usb_libusb.c
 
@@ -606,49 +661,57 @@ symbol outside that API; `static` means file-local or header-inline.
 | `strip_trim()` | static | [src/util.c:272](../src/util.c#L272) |
 | `clean_series_name()` | static | [src/util.c:293](../src/util.c#L293) |
 | `read_number()` | static | [src/util.c:331](../src/util.c#L331) |
-| `decode_season_episode()` | static | [src/util.c:344](../src/util.c#L344) |
-| `zune_decode_filename()` | public | [src/util.c:438](../src/util.c#L438) |
-| `zune_snap_thumb()` | public | [src/util.c:509](../src/util.c#L509) |
-| `probe_space()` | static | [src/util.c:572](../src/util.c#L572) |
-| `probe_trim()` | static | [src/util.c:588](../src/util.c#L588) |
-| `probe_tags_free()` | static | [src/util.c:611](../src/util.c#L611) |
-| `probe_number()` | static | [src/util.c:617](../src/util.c#L617) |
-| `probe_two_digits()` | static | [src/util.c:637](../src/util.c#L637) |
-| `probe_year()` | static | [src/util.c:647](../src/util.c#L647) |
-| `probe_text()` | static | [src/util.c:697](../src/util.c#L697) |
-| `probe_numeric()` | static | [src/util.c:707](../src/util.c#L707) |
-| `probe_fill()` | static | [src/util.c:718](../src/util.c#L718) |
-| `probe_duration()` | static | [src/util.c:736](../src/util.c#L736) |
-| `probe_dictionary()` | static | [src/util.c:747](../src/util.c#L747) |
-| `probe_selected_stream()` | static | [src/util.c:759](../src/util.c#L759) |
-| `zune_probe()` | public | [src/util.c:784](../src/util.c#L784) |
-| `probe_flat_value()` | static | [src/util.c:825](../src/util.c#L825) |
-| `probe_flat_tag()` | static | [src/util.c:857](../src/util.c#L857) |
-| `probe_flat_duration()` | static | [src/util.c:866](../src/util.c#L866) |
-| `zune_probe()` | public | [src/util.c:874](../src/util.c#L874) |
-| `zune_free_metadata()` | public | [src/util.c:978](../src/util.c#L978) |
+| `decode_season_episode()` | static | [src/util.c:348](../src/util.c#L348) |
+| `zune_decode_filename()` | public | [src/util.c:446](../src/util.c#L446) |
+| `zune_snap_thumb()` | public | [src/util.c:517](../src/util.c#L517) |
+| `probe_space()` | static | [src/util.c:580](../src/util.c#L580) |
+| `probe_trim()` | static | [src/util.c:596](../src/util.c#L596) |
+| `probe_tags_free()` | static | [src/util.c:619](../src/util.c#L619) |
+| `probe_number()` | static | [src/util.c:625](../src/util.c#L625) |
+| `probe_two_digits()` | static | [src/util.c:645](../src/util.c#L645) |
+| `probe_year()` | static | [src/util.c:655](../src/util.c#L655) |
+| `probe_text()` | static | [src/util.c:705](../src/util.c#L705) |
+| `probe_numeric()` | static | [src/util.c:715](../src/util.c#L715) |
+| `probe_fill()` | static | [src/util.c:726](../src/util.c#L726) |
+| `probe_duration()` | static | [src/util.c:744](../src/util.c#L744) |
+| `probe_dictionary()` | static | [src/util.c:755](../src/util.c#L755) |
+| `probe_selected_stream()` | static | [src/util.c:767](../src/util.c#L767) |
+| `zune_probe()` | public | [src/util.c:792](../src/util.c#L792) |
+| `probe_flat_value()` | static | [src/util.c:833](../src/util.c#L833) |
+| `probe_flat_tag()` | static | [src/util.c:865](../src/util.c#L865) |
+| `probe_flat_duration()` | static | [src/util.c:874](../src/util.c#L874) |
+| `zune_probe()` | public | [src/util.c:882](../src/util.c#L882) |
+| `zune_free_metadata()` | public | [src/util.c:986](../src/util.c#L986) |
+
+### src/vault.c
+
+| Function | Scope | Definition |
+|---|---|---|
+| `vault_device_ready()` | static | [src/vault.c:36](../src/vault.c#L36) |
+| `zune_open_vault()` | public | [src/vault.c:52](../src/vault.c#L52) |
+| `zune_seal_vault()` | public | [src/vault.c:114](../src/vault.c#L114) |
 
 ### src/video.c
 
 | Function | Scope | Definition |
 |---|---|---|
-| `simple_utf8_to_ucs2()` | static | [src/video.c:22](../src/video.c#L22) |
-| `is_video_format()` | static | [src/video.c:52](../src/video.c#L52) |
-| `format_from_extension()` | static | [src/video.c:62](../src/video.c#L62) |
-| `send_representative_sample()` | static | [src/video.c:77](../src/video.c#L77) |
-| `set_video_metadata()` | static | [src/video.c:107](../src/video.c#L107) |
-| `set_video_series()` | static | [src/video.c:146](../src/video.c#L146) |
-| `send_video_file()` | static | [src/video.c:168](../src/video.c#L168) |
-| `zune_get_videos()` | public | [src/video.c:220](../src/video.c#L220) |
-| `zune_free_videos()` | public | [src/video.c:339](../src/video.c#L339) |
-| `zune_smuggle_video_named()` | public | [src/video.c:349](../src/video.c#L349) |
-| `zune_smuggle_movie()` | public | [src/video.c:394](../src/video.c#L394) |
-| `zune_get_series_info()` | public | [src/video.c:418](../src/video.c#L418) |
-| `zune_smuggle_episode()` | public | [src/video.c:472](../src/video.c#L472) |
-| `zune_smuggle_clip()` | public | [src/video.c:517](../src/video.c#L517) |
-| `zune_smuggle_other()` | public | [src/video.c:541](../src/video.c#L541) |
-| `zune_purge_video()` | public | [src/video.c:564](../src/video.c#L564) |
-| `zune_extract_video()` | public | [src/video.c:580](../src/video.c#L580) |
+| `simple_utf8_to_ucs2()` | static | [src/video.c:23](../src/video.c#L23) |
+| `is_video_format()` | static | [src/video.c:53](../src/video.c#L53) |
+| `format_from_extension()` | static | [src/video.c:63](../src/video.c#L63) |
+| `send_representative_sample()` | static | [src/video.c:78](../src/video.c#L78) |
+| `set_video_metadata()` | static | [src/video.c:108](../src/video.c#L108) |
+| `set_video_series()` | static | [src/video.c:147](../src/video.c#L147) |
+| `send_video_file()` | static | [src/video.c:169](../src/video.c#L169) |
+| `zune_get_videos()` | public | [src/video.c:221](../src/video.c#L221) |
+| `zune_free_videos()` | public | [src/video.c:340](../src/video.c#L340) |
+| `zune_smuggle_video_named()` | public | [src/video.c:350](../src/video.c#L350) |
+| `zune_smuggle_movie()` | public | [src/video.c:395](../src/video.c#L395) |
+| `zune_get_series_info()` | public | [src/video.c:419](../src/video.c#L419) |
+| `zune_smuggle_episode()` | public | [src/video.c:473](../src/video.c#L473) |
+| `zune_smuggle_clip()` | public | [src/video.c:518](../src/video.c#L518) |
+| `zune_smuggle_other()` | public | [src/video.c:542](../src/video.c#L542) |
+| `zune_purge_video()` | public | [src/video.c:565](../src/video.c#L565) |
+| `zune_extract_video()` | public | [src/video.c:582](../src/video.c#L582) |
 
 ### src/wiretap.c
 
@@ -664,56 +727,64 @@ symbol outside that API; `static` means file-local or header-inline.
 
 | Function | Scope | Definition |
 |---|---|---|
-| `zmdb_span_ok()` | static | [src/zmdb.c:71](../src/zmdb.c#L71) |
-| `zmdb_array_ok()` | static | [src/zmdb.c:75](../src/zmdb.c#L75) |
-| `zmdb_log_hex()` | static | [src/zmdb.c:79](../src/zmdb.c#L79) |
-| `rdi32()` | static | [src/zmdb.c:89](../src/zmdb.c#L89) |
-| `rd64()` | static | [src/zmdb.c:93](../src/zmdb.c#L93) |
-| `read_utf8()` | static | [src/zmdb.c:98](../src/zmdb.c#L98) |
-| `zmdb_index_order()` | static | [src/zmdb.c:150](../src/zmdb.c#L150) |
-| `zmdb_find_record()` | static | [src/zmdb.c:158](../src/zmdb.c#L158) |
-| `zmdb_resolve_string()` | static | [src/zmdb.c:175](../src/zmdb.c#L175) |
-| `zmdb_parse_varint_fields()` | static | [src/zmdb.c:230](../src/zmdb.c#L230) |
-| `zmdb_parse_track()` | static | [src/zmdb.c:301](../src/zmdb.c#L301) |
-| `zmdb_parse_video()` | static | [src/zmdb.c:376](../src/zmdb.c#L376) |
-| `zmdb_parse_picture()` | static | [src/zmdb.c:446](../src/zmdb.c#L446) |
-| `zmdb_parse_album()` | static | [src/zmdb.c:470](../src/zmdb.c#L470) |
-| `zmdb_parse_artist()` | static | [src/zmdb.c:503](../src/zmdb.c#L503) |
-| `zmdb_parse_photo_album()` | static | [src/zmdb.c:524](../src/zmdb.c#L524) |
-| `zmdb_discover()` | static | [src/zmdb.c:566](../src/zmdb.c#L566) |
-| `zmdb_fail()` | static | [src/zmdb.c:610](../src/zmdb.c#L610) |
-| `zmdb_load()` | static | [src/zmdb.c:619](../src/zmdb.c#L619) |
-| `zmdb_desc_ok()` | static | [src/zmdb.c:720](../src/zmdb.c#L720) |
-| `zmdb_media_slots_ok()` | static | [src/zmdb.c:734](../src/zmdb.c#L734) |
-| `zmdb_desc_atom()` | static | [src/zmdb.c:744](../src/zmdb.c#L744) |
-| `zmdb_parse()` | static | [src/zmdb.c:750](../src/zmdb.c#L750) |
-| `zune_infiltrate_legacy()` | public | [src/zmdb.c:842](../src/zmdb.c#L842) |
-| `zmdb_full_preflight()` | static | [src/zmdb.c:872](../src/zmdb.c#L872) |
-| `zmdb_alloc_library()` | static | [src/zmdb.c:898](../src/zmdb.c#L898) |
-| `zmdb_parse_media()` | static | [src/zmdb.c:930](../src/zmdb.c#L930) |
-| `zmdb_log_playlists()` | static | [src/zmdb.c:963](../src/zmdb.c#L963) |
-| `zmdb_parse_full()` | static | [src/zmdb.c:979](../src/zmdb.c#L979) |
-| `zune_infiltrate()` | public | [src/zmdb.c:1000](../src/zmdb.c#L1000) |
-| `zune_free_scan()` | public | [src/zmdb.c:1044](../src/zmdb.c#L1044) |
-| `zune_dump_raw()` | public | [src/zmdb.c:1090](../src/zmdb.c#L1090) |
-| `zune_infiltrate_deep()` | public | [src/zmdb.c:1122](../src/zmdb.c#L1122) |
-| `zune_free_library()` | public | [src/zmdb.c:1256](../src/zmdb.c#L1256) |
+| `zmdb_span_ok()` | static | [src/zmdb.c:72](../src/zmdb.c#L72) |
+| `zmdb_array_ok()` | static | [src/zmdb.c:76](../src/zmdb.c#L76) |
+| `zmdb_log_hex()` | static | [src/zmdb.c:80](../src/zmdb.c#L80) |
+| `rdi32()` | static | [src/zmdb.c:90](../src/zmdb.c#L90) |
+| `rd64()` | static | [src/zmdb.c:94](../src/zmdb.c#L94) |
+| `read_utf8()` | static | [src/zmdb.c:99](../src/zmdb.c#L99) |
+| `zmdb_index_order()` | static | [src/zmdb.c:151](../src/zmdb.c#L151) |
+| `zmdb_find_record()` | static | [src/zmdb.c:159](../src/zmdb.c#L159) |
+| `zmdb_placeholder()` | static | [src/zmdb.c:183](../src/zmdb.c#L183) |
+| `zmdb_resolve_string()` | static | [src/zmdb.c:199](../src/zmdb.c#L199) |
+| `zmdb_parse_varint_fields()` | static | [src/zmdb.c:254](../src/zmdb.c#L254) |
+| `zmdb_parse_track()` | static | [src/zmdb.c:325](../src/zmdb.c#L325) |
+| `zmdb_parse_video()` | static | [src/zmdb.c:400](../src/zmdb.c#L400) |
+| `zmdb_parse_picture()` | static | [src/zmdb.c:470](../src/zmdb.c#L470) |
+| `zmdb_parse_album()` | static | [src/zmdb.c:494](../src/zmdb.c#L494) |
+| `zmdb_parse_artist()` | static | [src/zmdb.c:527](../src/zmdb.c#L527) |
+| `zmdb_parse_photo_album()` | static | [src/zmdb.c:548](../src/zmdb.c#L548) |
+| `zmdb_discover()` | static | [src/zmdb.c:590](../src/zmdb.c#L590) |
+| `zmdb_fail()` | static | [src/zmdb.c:627](../src/zmdb.c#L627) |
+| `zmdb_load()` | static | [src/zmdb.c:636](../src/zmdb.c#L636) |
+| `zmdb_desc_ok()` | static | [src/zmdb.c:737](../src/zmdb.c#L737) |
+| `zmdb_media_slots_ok()` | static | [src/zmdb.c:751](../src/zmdb.c#L751) |
+| `zmdb_desc_atom()` | static | [src/zmdb.c:761](../src/zmdb.c#L761) |
+| `zmdb_capacity()` | static | [src/zmdb.c:768](../src/zmdb.c#L768) |
+| `zmdb_array()` | static | [src/zmdb.c:776](../src/zmdb.c#L776) |
+| `zmdb_parse()` | static | [src/zmdb.c:782](../src/zmdb.c#L782) |
+| `zune_infiltrate_legacy()` | public | [src/zmdb.c:880](../src/zmdb.c#L880) |
+| `zmdb_full_preflight()` | static | [src/zmdb.c:910](../src/zmdb.c#L910) |
+| `zmdb_alloc_library()` | static | [src/zmdb.c:938](../src/zmdb.c#L938) |
+| `zmdb_parse_media()` | static | [src/zmdb.c:979](../src/zmdb.c#L979) |
+| `zmdb_log_playlists()` | static | [src/zmdb.c:1012](../src/zmdb.c#L1012) |
+| `zmdb_parse_full()` | static | [src/zmdb.c:1028](../src/zmdb.c#L1028) |
+| `zune_infiltrate()` | public | [src/zmdb.c:1049](../src/zmdb.c#L1049) |
+| `zune_free_scan()` | public | [src/zmdb.c:1093](../src/zmdb.c#L1093) |
+| `zune_dump_raw()` | public | [src/zmdb.c:1139](../src/zmdb.c#L1139) |
+| `zune_infiltrate_deep()` | public | [src/zmdb.c:1171](../src/zmdb.c#L1171) |
+| `zune_free_library()` | public | [src/zmdb.c:1305](../src/zmdb.c#L1305) |
 
 ### src/zmdb_io.c
 
 | Function | Scope | Definition |
 |---|---|---|
-| `zune_zmdb_read_response()` | internal | [src/zmdb_io.c:8](../src/zmdb_io.c#L8) |
-| `zune_zmdb_read_payload()` | internal | [src/zmdb_io.c:150](../src/zmdb_io.c#L150) |
+| `zmdb_now_ms()` | static | [src/zmdb_io.c:27](../src/zmdb_io.c#L27) |
+| `zmdb_read()` | static | [src/zmdb_io.c:35](../src/zmdb_io.c#L35) |
+| `zmdb_is_response()` | static | [src/zmdb_io.c:46](../src/zmdb_io.c#L46) |
+| `zmdb_drain()` | static | [src/zmdb_io.c:53](../src/zmdb_io.c#L53) |
+| `zmdb_discard()` | static | [src/zmdb_io.c:77](../src/zmdb_io.c#L77) |
+| `zune_zmdb_read_response()` | internal | [src/zmdb_io.c:89](../src/zmdb_io.c#L89) |
+| `zune_zmdb_read_payload()` | internal | [src/zmdb_io.c:290](../src/zmdb_io.c#L290) |
 
 ### src/zune_internal.h
 
 | Function | Scope | Definition |
 |---|---|---|
-| `zune_response_uncertain()` | static | [src/zune_internal.h:86](../src/zune_internal.h#L86) |
-| `zune_wound_is_mortal()` | static | [src/zune_internal.h:137](../src/zune_internal.h#L137) |
-| `zune_filename_no_ext()` | static | [src/zune_internal.h:217](../src/zune_internal.h#L217) |
-| `zune_prop_listed()` | static | [src/zune_internal.h:236](../src/zune_internal.h#L236) |
+| `zune_response_uncertain()` | static | [src/zune_internal.h:103](../src/zune_internal.h#L103) |
+| `zune_wound_is_mortal()` | static | [src/zune_internal.h:154](../src/zune_internal.h#L154) |
+| `zune_filename_no_ext()` | static | [src/zune_internal.h:234](../src/zune_internal.h#L234) |
+| `zune_prop_listed()` | static | [src/zune_internal.h:253](../src/zune_internal.h#L253) |
 
 ### src/hd/hd_art_gallery.h
 
@@ -747,6 +818,22 @@ symbol outside that API; `static` means file-local or header-inline.
 | `hd_artist_binding_apply()` | static | [src/hd/hd_artist_binding.h:197](../src/hd/hd_artist_binding.h#L197) |
 | `hd_artist_binding_restore()` | static | [src/hd/hd_artist_binding.h:203](../src/hd/hd_artist_binding.h#L203) |
 
+### src/hd/hd_artist_index.h
+
+| Function | Scope | Definition |
+|---|---|---|
+| `artist_index_free()` | static | [src/hd/hd_artist_index.h:53](../src/hd/hd_artist_index.h#L53) |
+| `artist_index_drop()` | static | [src/hd/hd_artist_index.h:60](../src/hd/hd_artist_index.h#L60) |
+| `artist_index_stopped()` | static | [src/hd/hd_artist_index.h:66](../src/hd/hd_artist_index.h#L66) |
+| `artist_index_compare()` | static | [src/hd/hd_artist_index.h:70](../src/hd/hd_artist_index.h#L70) |
+| `artist_index_list()` | static | [src/hd/hd_artist_index.h:77](../src/hd/hd_artist_index.h#L77) |
+| `artist_index_read_name()` | static | [src/hd/hd_artist_index.h:102](../src/hd/hd_artist_index.h#L102) |
+| `artist_index_read_catalog()` | static | [src/hd/hd_artist_index.h:122](../src/hd/hd_artist_index.h#L122) |
+| `artist_index_get()` | static | [src/hd/hd_artist_index.h:144](../src/hd/hd_artist_index.h#L144) |
+| `artist_index_row()` | static | [src/hd/hd_artist_index.h:209](../src/hd/hd_artist_index.h#L209) |
+| `artist_index_agrees()` | static | [src/hd/hd_artist_index.h:223](../src/hd/hd_artist_index.h#L223) |
+| `artist_index_add()` | static | [src/hd/hd_artist_index.h:233](../src/hd/hd_artist_index.h#L233) |
+
 ### src/hd/hd_artist_probe.h
 
 | Function | Scope | Definition |
@@ -760,12 +847,62 @@ symbol outside that API; `static` means file-local or header-inline.
 | `hd_art_operations()` | static | [src/hd/hd_artist_probe.h:55](../src/hd/hd_artist_probe.h#L55) |
 | `hd_artist_probe_report()` | static | [src/hd/hd_artist_probe.h:94](../src/hd/hd_artist_probe.h#L94) |
 
+### src/hd/hd_artist_replace.h
+
+| Function | Scope | Definition |
+|---|---|---|
+| `hd_rp_song()` | static | [src/hd/hd_artist_replace.h:44](../src/hd/hd_artist_replace.h#L44) |
+| `hd_rp_kind_allowed()` | static | [src/hd/hd_artist_replace.h:45](../src/hd/hd_artist_replace.h#L45) |
+| `hd_rp_free()` | static | [src/hd/hd_artist_replace.h:48](../src/hd/hd_artist_replace.h#L48) |
+| `hd_rp_transport()` | static | [src/hd/hd_artist_replace.h:56](../src/hd/hd_artist_replace.h#L56) |
+| `hd_rp_get()` | static | [src/hd/hd_artist_replace.h:59](../src/hd/hd_artist_replace.h#L59) |
+| `hd_rp_u32()` | static | [src/hd/hd_artist_replace.h:66](../src/hd/hd_artist_replace.h#L66) |
+| `hd_rp_bytes16()` | static | [src/hd/hd_artist_replace.h:73](../src/hd/hd_artist_replace.h#L73) |
+| `hd_rp_size()` | static | [src/hd/hd_artist_replace.h:81](../src/hd/hd_artist_replace.h#L81) |
+| `hd_rp_refs()` | static | [src/hd/hd_artist_replace.h:91](../src/hd/hd_artist_replace.h#L91) |
+| `hd_rp_format_has_artist()` | static | [src/hd/hd_artist_replace.h:102](../src/hd/hd_artist_replace.h#L102) |
+| `hd_rp_cmp_u32()` | static | [src/hd/hd_artist_replace.h:115](../src/hd/hd_artist_replace.h#L115) |
+| `hd_rp_find()` | static | [src/hd/hd_artist_replace.h:119](../src/hd/hd_artist_replace.h#L119) |
+| `hd_rp_scan()` | static | [src/hd/hd_artist_replace.h:130](../src/hd/hd_artist_replace.h#L130) |
+| `hd_rp_put()` | static | [src/hd/hd_artist_replace.h:165](../src/hd/hd_artist_replace.h#L165) |
+| `hd_rp_put_u16()` | static | [src/hd/hd_artist_replace.h:176](../src/hd/hd_artist_replace.h#L176) |
+| `hd_rp_put_u32()` | static | [src/hd/hd_artist_replace.h:177](../src/hd/hd_artist_replace.h#L177) |
+| `hd_rp_put_u64()` | static | [src/hd/hd_artist_replace.h:178](../src/hd/hd_artist_replace.h#L178) |
+| `hd_rp_crc()` | static | [src/hd/hd_artist_replace.h:179](../src/hd/hd_artist_replace.h#L179) |
+| `hd_rp_serialize()` | static | [src/hd/hd_artist_replace.h:189](../src/hd/hd_artist_replace.h#L189) |
+| `hd_rp_take()` | static | [src/hd/hd_artist_replace.h:215](../src/hd/hd_artist_replace.h#L215) |
+| `hd_rp_take_u16()` | static | [src/hd/hd_artist_replace.h:220](../src/hd/hd_artist_replace.h#L220) |
+| `hd_rp_take_u32()` | static | [src/hd/hd_artist_replace.h:221](../src/hd/hd_artist_replace.h#L221) |
+| `hd_rp_take_into()` | static | [src/hd/hd_artist_replace.h:222](../src/hd/hd_artist_replace.h#L222) |
+| `hd_rp_parse()` | static | [src/hd/hd_artist_replace.h:226](../src/hd/hd_artist_replace.h#L226) |
+| `hd_rp_summarize()` | static | [src/hd/hd_artist_replace.h:280](../src/hd/hd_artist_replace.h#L280) |
+| `hd_rp_refuse()` | static | [src/hd/hd_artist_replace.h:290](../src/hd/hd_artist_replace.h#L290) |
+| `hd_rp_read_item()` | static | [src/hd/hd_artist_replace.h:295](../src/hd/hd_artist_replace.h#L295) |
+| `hd_rp_item_same()` | static | [src/hd/hd_artist_replace.h:304](../src/hd/hd_artist_replace.h#L304) |
+| `hd_rp_free_artists()` | static | [src/hd/hd_artist_replace.h:313](../src/hd/hd_artist_replace.h#L313) |
+| `hd_rp_list()` | static | [src/hd/hd_artist_replace.h:319](../src/hd/hd_artist_replace.h#L319) |
+| `hd_rp_note()` | static | [src/hd/hd_artist_replace.h:346](../src/hd/hd_artist_replace.h#L346) |
+| `hd_rp_plan_end()` | static | [src/hd/hd_artist_replace.h:359](../src/hd/hd_artist_replace.h#L359) |
+| `hd_rp_plan_fail()` | static | [src/hd/hd_artist_replace.h:364](../src/hd/hd_artist_replace.h#L364) |
+| `hd_rp_plan_batch()` | static | [src/hd/hd_artist_replace.h:370](../src/hd/hd_artist_replace.h#L370) |
+| `hd_rp_artists()` | static | [src/hd/hd_artist_replace.h:512](../src/hd/hd_artist_replace.h#L512) |
+| `hd_rp_create()` | static | [src/hd/hd_artist_replace.h:545](../src/hd/hd_artist_replace.h#L545) |
+| `hd_rp_move()` | static | [src/hd/hd_artist_replace.h:585](../src/hd/hd_artist_replace.h#L585) |
+| `hd_rp_check()` | static | [src/hd/hd_artist_replace.h:616](../src/hd/hd_artist_replace.h#L616) |
+| `hd_rp_cmp_move()` | static | [src/hd/hd_artist_replace.h:652](../src/hd/hd_artist_replace.h#L652) |
+| `hd_rp_has()` | static | [src/hd/hd_artist_replace.h:655](../src/hd/hd_artist_replace.h#L655) |
+| `hd_rp_unchanged()` | static | [src/hd/hd_artist_replace.h:662](../src/hd/hd_artist_replace.h#L662) |
+| `hd_rp_run_end()` | static | [src/hd/hd_artist_replace.h:703](../src/hd/hd_artist_replace.h#L703) |
+| `hd_rp_run_fail()` | static | [src/hd/hd_artist_replace.h:707](../src/hd/hd_artist_replace.h#L707) |
+| `hd_rp_items_overlap()` | static | [src/hd/hd_artist_replace.h:712](../src/hd/hd_artist_replace.h#L712) |
+| `hd_rp_run_batch()` | static | [src/hd/hd_artist_replace.h:720](../src/hd/hd_artist_replace.h#L720) |
+
 ### src/hd/hd_cli_teardown.h
 
 | Function | Scope | Definition |
 |---|---|---|
-| `hd_cli_transaction_uncertain()` | static | [src/hd/hd_cli_teardown.h:7](../src/hd/hd_cli_teardown.h#L7) |
-| `hd_cli_sever()` | static | [src/hd/hd_cli_teardown.h:14](../src/hd/hd_cli_teardown.h#L14) |
+| `hd_cli_transaction_uncertain()` | static | [src/hd/hd_cli_teardown.h:8](../src/hd/hd_cli_teardown.h#L8) |
+| `hd_cli_sever()` | static | [src/hd/hd_cli_teardown.h:15](../src/hd/hd_cli_teardown.h#L15) |
 
 ### src/hd/hd_http_init.h
 
@@ -780,58 +917,63 @@ symbol outside that API; `static` means file-local or header-inline.
 
 | Function | Scope | Definition |
 |---|---|---|
-| `hdis_u16()` | static | [src/hd/hd_image_server.h:80](../src/hd/hd_image_server.h#L80) |
-| `hdis_u32()` | static | [src/hd/hd_image_server.h:83](../src/hd/hd_image_server.h#L83) |
-| `hdis_w16()` | static | [src/hd/hd_image_server.h:87](../src/hd/hd_image_server.h#L87) |
-| `hdis_w32()` | static | [src/hd/hd_image_server.h:91](../src/hd/hd_image_server.h#L91) |
-| `hdis_sum()` | static | [src/hd/hd_image_server.h:97](../src/hd/hd_image_server.h#L97) |
-| `hdis_fold()` | static | [src/hd/hd_image_server.h:107](../src/hd/hd_image_server.h#L107) |
-| `hdis_checksum()` | static | [src/hd/hd_image_server.h:112](../src/hd/hd_image_server.h#L112) |
-| `hdis_transport_sum()` | static | [src/hd/hd_image_server.h:115](../src/hd/hd_image_server.h#L115) |
-| `hdis_ip()` | static | [src/hd/hd_image_server.h:120](../src/hd/hd_image_server.h#L120) |
-| `hdis_art_host()` | static | [src/hd/hd_image_server.h:136](../src/hd/hd_image_server.h#L136) |
-| `hdis_host()` | static | [src/hd/hd_image_server.h:141](../src/hd/hd_image_server.h#L141) |
-| `hdis_xml_text()` | static | [src/hd/hd_image_server.h:160](../src/hd/hd_image_server.h#L160) |
-| `hdis_xml_name()` | static | [src/hd/hd_image_server.h:220](../src/hd/hd_image_server.h#L220) |
-| `hdis_biography_xml()` | static | [src/hd/hd_image_server.h:229](../src/hd/hd_image_server.h#L229) |
-| `hd_image_server_set_biography()` | static | [src/hd/hd_image_server.h:260](../src/hd/hd_image_server.h#L260) |
-| `hdis_jpeg_dimensions()` | static | [src/hd/hd_image_server.h:271](../src/hd/hd_image_server.h#L271) |
-| `hd_image_server_set_artist()` | static | [src/hd/hd_image_server.h:314](../src/hd/hd_image_server.h#L314) |
-| `hdis_set_assets()` | static | [src/hd/hd_image_server.h:403](../src/hd/hd_image_server.h#L403) |
-| `hd_image_server_set_assets()` | static | [src/hd/hd_image_server.h:477](../src/hd/hd_image_server.h#L477) |
-| `hd_image_server_set_asset_roles()` | static | [src/hd/hd_image_server.h:485](../src/hd/hd_image_server.h#L485) |
-| `hdis_image_query()` | static | [src/hd/hd_image_server.h:493](../src/hd/hd_image_server.h#L493) |
-| `hdis_catalog_route()` | static | [src/hd/hd_image_server.h:544](../src/hd/hd_image_server.h#L544) |
-| `hdis_tcp()` | static | [src/hd/hd_image_server.h:656](../src/hd/hd_image_server.h#L656) |
-| `hdis_dns()` | static | [src/hd/hd_image_server.h:686](../src/hd/hd_image_server.h#L686) |
-| `hdis_send_response()` | static | [src/hd/hd_image_server.h:735](../src/hd/hd_image_server.h#L735) |
-| `hdis_request()` | static | [src/hd/hd_image_server.h:767](../src/hd/hd_image_server.h#L767) |
-| `hd_image_server_init()` | static | [src/hd/hd_image_server.h:863](../src/hd/hd_image_server.h#L863) |
-| `hd_image_server_packet()` | static | [src/hd/hd_image_server.h:902](../src/hd/hd_image_server.h#L902) |
-| `hd_image_server_tick()` | static | [src/hd/hd_image_server.h:1110](../src/hd/hd_image_server.h#L1110) |
+| `hdis_u16()` | static | [src/hd/hd_image_server.h:89](../src/hd/hd_image_server.h#L89) |
+| `hdis_u32()` | static | [src/hd/hd_image_server.h:92](../src/hd/hd_image_server.h#L92) |
+| `hdis_w16()` | static | [src/hd/hd_image_server.h:96](../src/hd/hd_image_server.h#L96) |
+| `hdis_w32()` | static | [src/hd/hd_image_server.h:100](../src/hd/hd_image_server.h#L100) |
+| `hdis_sum()` | static | [src/hd/hd_image_server.h:106](../src/hd/hd_image_server.h#L106) |
+| `hdis_fold()` | static | [src/hd/hd_image_server.h:116](../src/hd/hd_image_server.h#L116) |
+| `hdis_checksum()` | static | [src/hd/hd_image_server.h:121](../src/hd/hd_image_server.h#L121) |
+| `hdis_transport_sum()` | static | [src/hd/hd_image_server.h:124](../src/hd/hd_image_server.h#L124) |
+| `hdis_ip()` | static | [src/hd/hd_image_server.h:129](../src/hd/hd_image_server.h#L129) |
+| `hdis_art_host()` | static | [src/hd/hd_image_server.h:145](../src/hd/hd_image_server.h#L145) |
+| `hdis_host()` | static | [src/hd/hd_image_server.h:150](../src/hd/hd_image_server.h#L150) |
+| `hdis_xml_text()` | static | [src/hd/hd_image_server.h:169](../src/hd/hd_image_server.h#L169) |
+| `hdis_xml_name()` | static | [src/hd/hd_image_server.h:229](../src/hd/hd_image_server.h#L229) |
+| `hdis_biography_xml()` | static | [src/hd/hd_image_server.h:238](../src/hd/hd_image_server.h#L238) |
+| `hd_image_server_set_biography()` | static | [src/hd/hd_image_server.h:269](../src/hd/hd_image_server.h#L269) |
+| `hdis_jpeg_dimensions()` | static | [src/hd/hd_image_server.h:280](../src/hd/hd_image_server.h#L280) |
+| `hd_image_server_set_artist()` | static | [src/hd/hd_image_server.h:323](../src/hd/hd_image_server.h#L323) |
+| `hdis_set_assets()` | static | [src/hd/hd_image_server.h:412](../src/hd/hd_image_server.h#L412) |
+| `hd_image_server_set_assets()` | static | [src/hd/hd_image_server.h:486](../src/hd/hd_image_server.h#L486) |
+| `hd_image_server_set_asset_roles()` | static | [src/hd/hd_image_server.h:494](../src/hd/hd_image_server.h#L494) |
+| `hdis_image_query()` | static | [src/hd/hd_image_server.h:502](../src/hd/hd_image_server.h#L502) |
+| `hdis_catalog_route()` | static | [src/hd/hd_image_server.h:553](../src/hd/hd_image_server.h#L553) |
+| `hdis_tcp()` | static | [src/hd/hd_image_server.h:665](../src/hd/hd_image_server.h#L665) |
+| `hdis_dns()` | static | [src/hd/hd_image_server.h:695](../src/hd/hd_image_server.h#L695) |
+| `hdis_send_response()` | static | [src/hd/hd_image_server.h:744](../src/hd/hd_image_server.h#L744) |
+| `hdis_request()` | static | [src/hd/hd_image_server.h:776](../src/hd/hd_image_server.h#L776) |
+| `hd_image_server_init()` | static | [src/hd/hd_image_server.h:885](../src/hd/hd_image_server.h#L885) |
+| `hd_image_server_bind_catalogs()` | static | [src/hd/hd_image_server.h:930](../src/hd/hd_image_server.h#L930) |
+| `hd_image_server_packet()` | static | [src/hd/hd_image_server.h:956](../src/hd/hd_image_server.h#L956) |
+| `hd_image_server_tick()` | static | [src/hd/hd_image_server.h:1166](../src/hd/hd_image_server.h#L1166) |
 
 ### src/hd/hd_network_probe.h
 
 | Function | Scope | Definition |
 |---|---|---|
-| `hd_network_be16()` | static | [src/hd/hd_network_probe.h:41](../src/hd/hd_network_probe.h#L41) |
-| `hd_network_unexpected()` | static | [src/hd/hd_network_probe.h:44](../src/hd/hd_network_probe.h#L44) |
-| `hd_network_checksum()` | static | [src/hd/hd_network_probe.h:53](../src/hd/hd_network_probe.h#L53) |
-| `hd_network_emit()` | static | [src/hd/hd_network_probe.h:59](../src/hd/hd_network_probe.h#L59) |
-| `hd_network_reply()` | static | [src/hd/hd_network_probe.h:69](../src/hd/hd_network_probe.h#L69) |
-| `hd_network_ip_summary()` | static | [src/hd/hd_network_probe.h:75](../src/hd/hd_network_probe.h#L75) |
-| `hd_network_packet()` | static | [src/hd/hd_network_probe.h:101](../src/hd/hd_network_probe.h#L101) |
-| `hd_network_frame()` | static | [src/hd/hd_network_probe.h:176](../src/hd/hd_network_probe.h#L176) |
-| `hd_network_feed()` | static | [src/hd/hd_network_probe.h:188](../src/hd/hd_network_probe.h#L188) |
-| `hd_network_startup_feed()` | static | [src/hd/hd_network_probe.h:214](../src/hd/hd_network_probe.h#L214) |
-| `hd_network_client_reply()` | static | [src/hd/hd_network_probe.h:235](../src/hd/hd_network_probe.h#L235) |
-| `hd_network_encode()` | static | [src/hd/hd_network_probe.h:242](../src/hd/hd_network_probe.h#L242) |
-| `hd_network_usb_send()` | static | [src/hd/hd_network_probe.h:255](../src/hd/hd_network_probe.h#L255) |
-| `hd_network_probe_run_detail()` | static | [src/hd/hd_network_probe.h:267](../src/hd/hd_network_probe.h#L267) |
-| `hd_network_probe_run_ex_lifecycle()` | static | [src/hd/hd_network_probe.h:340](../src/hd/hd_network_probe.h#L340) |
-| `hd_network_probe_run_ex_status()` | static | [src/hd/hd_network_probe.h:346](../src/hd/hd_network_probe.h#L346) |
-| `hd_network_probe_run_ex()` | static | [src/hd/hd_network_probe.h:351](../src/hd/hd_network_probe.h#L351) |
-| `hd_network_probe_run()` | static | [src/hd/hd_network_probe.h:356](../src/hd/hd_network_probe.h#L356) |
+| `hd_network_be16()` | static | [src/hd/hd_network_probe.h:61](../src/hd/hd_network_probe.h#L61) |
+| `hd_network_unexpected()` | static | [src/hd/hd_network_probe.h:64](../src/hd/hd_network_probe.h#L64) |
+| `hd_network_checksum()` | static | [src/hd/hd_network_probe.h:73](../src/hd/hd_network_probe.h#L73) |
+| `hd_network_emit()` | static | [src/hd/hd_network_probe.h:79](../src/hd/hd_network_probe.h#L79) |
+| `hd_network_reply()` | static | [src/hd/hd_network_probe.h:89](../src/hd/hd_network_probe.h#L89) |
+| `hd_network_valid_ip()` | static | [src/hd/hd_network_probe.h:95](../src/hd/hd_network_probe.h#L95) |
+| `hd_network_ip_summary()` | static | [src/hd/hd_network_probe.h:106](../src/hd/hd_network_probe.h#L106) |
+| `hd_network_packet()` | static | [src/hd/hd_network_probe.h:129](../src/hd/hd_network_probe.h#L129) |
+| `hd_network_frame()` | static | [src/hd/hd_network_probe.h:207](../src/hd/hd_network_probe.h#L207) |
+| `hd_network_feed()` | static | [src/hd/hd_network_probe.h:247](../src/hd/hd_network_probe.h#L247) |
+| `hd_network_startup_feed()` | static | [src/hd/hd_network_probe.h:274](../src/hd/hd_network_probe.h#L274) |
+| `hd_network_client_reply()` | static | [src/hd/hd_network_probe.h:296](../src/hd/hd_network_probe.h#L296) |
+| `hd_network_encode()` | static | [src/hd/hd_network_probe.h:303](../src/hd/hd_network_probe.h#L303) |
+| `hd_network_usb_send()` | static | [src/hd/hd_network_probe.h:316](../src/hd/hd_network_probe.h#L316) |
+| `hd_network_control_take()` | static | [src/hd/hd_network_probe.h:343](../src/hd/hd_network_probe.h#L343) |
+| `hd_network_probe_run_control()` | static | [src/hd/hd_network_probe.h:350](../src/hd/hd_network_probe.h#L350) |
+| `hd_network_probe_run_diagnostic()` | static | [src/hd/hd_network_probe.h:500](../src/hd/hd_network_probe.h#L500) |
+| `hd_network_probe_run_detail()` | static | [src/hd/hd_network_probe.h:507](../src/hd/hd_network_probe.h#L507) |
+| `hd_network_probe_run_ex_lifecycle()` | static | [src/hd/hd_network_probe.h:513](../src/hd/hd_network_probe.h#L513) |
+| `hd_network_probe_run_ex_status()` | static | [src/hd/hd_network_probe.h:519](../src/hd/hd_network_probe.h#L519) |
+| `hd_network_probe_run_ex()` | static | [src/hd/hd_network_probe.h:524](../src/hd/hd_network_probe.h#L524) |
+| `hd_network_probe_run()` | static | [src/hd/hd_network_probe.h:529](../src/hd/hd_network_probe.h#L529) |
 
 ### src/hd/hd_tunnel_probe.h
 
@@ -843,9 +985,9 @@ symbol outside that API; `static` means file-local or header-inline.
 | `hd_tunnel_ack()` | static | [src/hd/hd_tunnel_probe.h:76](../src/hd/hd_tunnel_probe.h#L76) |
 | `hd_tunnel_now_ms()` | static | [src/hd/hd_tunnel_probe.h:96](../src/hd/hd_tunnel_probe.h#L96) |
 | `hd_tunnel_pause()` | static | [src/hd/hd_tunnel_probe.h:104](../src/hd/hd_tunnel_probe.h#L104) |
-| `hd_tunnel_ready()` | static | [src/hd/hd_tunnel_probe.h:120](../src/hd/hd_tunnel_probe.h#L120) |
-| `hd_tunnel_transaction()` | static | [src/hd/hd_tunnel_probe.h:130](../src/hd/hd_tunnel_probe.h#L130) |
-| `hd_tunnel_probe_report()` | static | [src/hd/hd_tunnel_probe.h:156](../src/hd/hd_tunnel_probe.h#L156) |
+| `hd_tunnel_ready()` | static | [src/hd/hd_tunnel_probe.h:129](../src/hd/hd_tunnel_probe.h#L129) |
+| `hd_tunnel_transaction()` | static | [src/hd/hd_tunnel_probe.h:139](../src/hd/hd_tunnel_probe.h#L139) |
+| `hd_tunnel_probe_report()` | static | [src/hd/hd_tunnel_probe.h:173](../src/hd/hd_tunnel_probe.h#L173) |
 
 ## Headers, types and constants
 
@@ -866,50 +1008,54 @@ See [PUBLIC_CREDENTIALS.md](PUBLIC_CREDENTIALS.md) for the runtime override.
 
 | File | Lines |
 |---|---|
-| [include/zune.h](../include/zune.h) | 1006 |
-| [src/album.c](../src/album.c) | 450 |
+| [include/zune.h](../include/zune.h) | 1226 |
+| [src/album.c](../src/album.c) | 700 |
 | [src/audiobook.c](../src/audiobook.c) | 338 |
 | [src/bytes.h](../src/bytes.h) | 44 |
-| [src/device.c](../src/device.c) | 583 |
+| [src/device.c](../src/device.c) | 585 |
 | [src/devinfo.c](../src/devinfo.c) | 65 |
 | [src/driverkit_usb.c](../src/driverkit_usb.c) | 435 |
-| [src/finalize.c](../src/finalize.c) | 143 |
-| [src/hd_artwork.c](../src/hd_artwork.c) | 423 |
+| [src/finalize.c](../src/finalize.c) | 160 |
+| [src/hd_artwork.c](../src/hd_artwork.c) | 1052 |
 | [src/mtp.c](../src/mtp.c) | 1772 |
 | [src/mtp.h](../src/mtp.h) | 631 |
 | [src/mtp_text.h](../src/mtp_text.h) | 84 |
 | [src/mtpz.c](../src/mtpz.c) | 2236 |
 | [src/mtpz.h](../src/mtpz.h) | 45 |
-| [src/photo.c](../src/photo.c) | 526 |
-| [src/playlist.c](../src/playlist.c) | 242 |
-| [src/podcast.c](../src/podcast.c) | 630 |
+| [src/photo.c](../src/photo.c) | 528 |
+| [src/playlist.c](../src/playlist.c) | 244 |
+| [src/podcast.c](../src/podcast.c) | 632 |
 | [src/podcast_state.c](../src/podcast_state.c) | 177 |
-| [src/ptp.c](../src/ptp.c) | 1115 |
-| [src/ptp.h](../src/ptp.h) | 340 |
+| [src/ptp.c](../src/ptp.c) | 1315 |
+| [src/ptp.h](../src/ptp.h) | 347 |
 | [src/search.c](../src/search.c) | 70 |
 | [src/spoken_inventory.c](../src/spoken_inventory.c) | 170 |
 | [src/thumbnail.c](../src/thumbnail.c) | 244 |
-| [src/track.c](../src/track.c) | 577 |
+| [src/track.c](../src/track.c) | 579 |
 | [src/transcode.c](../src/transcode.c) | 246 |
-| [src/upload.c](../src/upload.c) | 137 |
+| [src/upload.c](../src/upload.c) | 143 |
 | [src/usb.h](../src/usb.h) | 146 |
 | [src/usb_libusb.c](../src/usb_libusb.c) | 209 |
 | [src/usb_recovery.c](../src/usb_recovery.c) | 41 |
-| [src/util.c](../src/util.c) | 983 |
-| [src/video.c](../src/video.c) | 594 |
+| [src/util.c](../src/util.c) | 991 |
+| [src/vault.c](../src/vault.c) | 162 |
+| [src/video.c](../src/video.c) | 596 |
 | [src/wiretap.c](../src/wiretap.c) | 103 |
 | [src/wiretap.h](../src/wiretap.h) | 28 |
-| [src/zmdb.c](../src/zmdb.c) | 1274 |
-| [src/zmdb_io.c](../src/zmdb_io.c) | 153 |
-| [src/zune_internal.h](../src/zune_internal.h) | 244 |
+| [src/zmdb.c](../src/zmdb.c) | 1323 |
+| [src/zmdb.h](../src/zmdb.h) | 24 |
+| [src/zmdb_io.c](../src/zmdb_io.c) | 293 |
+| [src/zune_internal.h](../src/zune_internal.h) | 261 |
 | [src/hd/hd_art_gallery.h](../src/hd/hd_art_gallery.h) | 107 |
 | [src/hd/hd_artist_binding.h](../src/hd/hd_artist_binding.h) | 209 |
+| [src/hd/hd_artist_index.h](../src/hd/hd_artist_index.h) | 262 |
 | [src/hd/hd_artist_probe.h](../src/hd/hd_artist_probe.h) | 191 |
-| [src/hd/hd_cli_teardown.h](../src/hd/hd_cli_teardown.h) | 27 |
+| [src/hd/hd_artist_replace.h](../src/hd/hd_artist_replace.h) | 872 |
+| [src/hd/hd_cli_teardown.h](../src/hd/hd_cli_teardown.h) | 29 |
 | [src/hd/hd_http_init.h](../src/hd/hd_http_init.h) | 143 |
-| [src/hd/hd_image_server.h](../src/hd/hd_image_server.h) | 1131 |
-| [src/hd/hd_network_probe.h](../src/hd/hd_network_probe.h) | 360 |
-| [src/hd/hd_tunnel_probe.h](../src/hd/hd_tunnel_probe.h) | 239 |
+| [src/hd/hd_image_server.h](../src/hd/hd_image_server.h) | 1187 |
+| [src/hd/hd_network_probe.h](../src/hd/hd_network_probe.h) | 533 |
+| [src/hd/hd_tunnel_probe.h](../src/hd/hd_tunnel_probe.h) | 256 |
 
 ## Integration examples
 
@@ -1124,6 +1270,27 @@ replace device authentication, transfer and readback tests on real hardware.
   - `check()`: [tests/abort-flags.c:9](../tests/abort-flags.c#L9)
   - `transfer()`: [tests/abort-flags.c:18](../tests/abort-flags.c#L18)
   - `main()`: [tests/abort-flags.c:24](../tests/abort-flags.c#L24)
+- [tests/artist_index.c](../tests/artist_index.c)
+  - `zune_set_error()`: [tests/artist_index.c:15](../tests/artist_index.c#L15)
+  - `zune_clear_error()`: [tests/artist_index.c:21](../tests/artist_index.c#L21)
+  - `zune_get_error()`: [tests/artist_index.c:22](../tests/artist_index.c#L22)
+  - `zune_autopsy_name()`: [tests/artist_index.c:23](../tests/artist_index.c#L23)
+  - `check()`: [tests/artist_index.c:25](../tests/artist_index.c#L25)
+  - `reset_device()`: [tests/artist_index.c:45](../tests/artist_index.c#L45)
+  - `transactions()`: [tests/artist_index.c:52](../tests/artist_index.c#L52)
+  - `wire_name()`: [tests/artist_index.c:57](../tests/artist_index.c#L57)
+  - `find_object()`: [tests/artist_index.c:74](../tests/artist_index.c#L74)
+  - `add_raw()`: [tests/artist_index.c:79](../tests/artist_index.c#L79)
+  - `add_artist()`: [tests/artist_index.c:88](../tests/artist_index.c#L88)
+  - `rename_artist()`: [tests/artist_index.c:94](../tests/artist_index.c#L94)
+  - `reply_u32s()`: [tests/artist_index.c:99](../tests/artist_index.c#L99)
+  - `dataset_name()`: [tests/artist_index.c:109](../tests/artist_index.c#L109)
+  - `ptp_transaction()`: [tests/artist_index.c:125](../tests/artist_index.c#L125)
+  - `new_device()`: [tests/artist_index.c:201](../tests/artist_index.c#L201)
+  - `existing_artists()`: [tests/artist_index.c:215](../tests/artist_index.c#L215)
+  - `new_artists()`: [tests/artist_index.c:235](../tests/artist_index.c#L235)
+  - `main()`: [tests/artist_index.c:249](../tests/artist_index.c#L249)
+  - `main()`: [tests/artist_index.c:262](../tests/artist_index.c#L262)
 - [tests/artist_reuse.c](../tests/artist_reuse.c)
   - `zune_set_error()`: [tests/artist_reuse.c:7](../tests/artist_reuse.c#L7)
   - `zune_clear_error()`: [tests/artist_reuse.c:8](../tests/artist_reuse.c#L8)
@@ -1281,6 +1448,34 @@ replace device authentication, transfer and readback tests on real hardware.
   - `rejected_snapshot()`: [tests/hd_artist_binding.c:101](../tests/hd_artist_binding.c#L101)
   - `guard_before_write()`: [tests/hd_artist_binding.c:106](../tests/hd_artist_binding.c#L106)
   - `main()`: [tests/hd_artist_binding.c:109](../tests/hd_artist_binding.c#L109)
+- [tests/hd_artist_index.c](../tests/hd_artist_index.c)
+  - `zune_set_error()`: [tests/hd_artist_index.c:17](../tests/hd_artist_index.c#L17)
+  - `zune_clear_error()`: [tests/hd_artist_index.c:18](../tests/hd_artist_index.c#L18)
+  - `zune_get_error()`: [tests/hd_artist_index.c:19](../tests/hd_artist_index.c#L19)
+  - `check()`: [tests/hd_artist_index.c:20](../tests/hd_artist_index.c#L20)
+  - `reset_device()`: [tests/hd_artist_index.c:46](../tests/hd_artist_index.c#L46)
+  - `transactions()`: [tests/hd_artist_index.c:52](../tests/hd_artist_index.c#L52)
+  - `find_object()`: [tests/hd_artist_index.c:56](../tests/hd_artist_index.c#L56)
+  - `wire()`: [tests/hd_artist_index.c:60](../tests/hd_artist_index.c#L60)
+  - `catalog_text()`: [tests/hd_artist_index.c:65](../tests/hd_artist_index.c#L65)
+  - `add_object()`: [tests/hd_artist_index.c:68](../tests/hd_artist_index.c#L68)
+  - `add_artist()`: [tests/hd_artist_index.c:79](../tests/hd_artist_index.c#L79)
+  - `put32()`: [tests/hd_artist_index.c:85](../tests/hd_artist_index.c#L85)
+  - `serve_prop()`: [tests/hd_artist_index.c:88](../tests/hd_artist_index.c#L88)
+  - `mtp_get_object_handles()`: [tests/hd_artist_index.c:117](../tests/hd_artist_index.c#L117)
+  - `mtp_get_object_prop_value()`: [tests/hd_artist_index.c:129](../tests/hd_artist_index.c#L129)
+  - `mtp_get_object_references()`: [tests/hd_artist_index.c:132](../tests/hd_artist_index.c#L132)
+  - `zune_free_albums()`: [tests/hd_artist_index.c:141](../tests/hd_artist_index.c#L141)
+  - `mtp_send_object()`: [tests/hd_artist_index.c:146](../tests/hd_artist_index.c#L146)
+  - `create_from()`: [tests/hd_artist_index.c:150](../tests/hd_artist_index.c#L150)
+  - `ptp_transaction()`: [tests/hd_artist_index.c:166](../tests/hd_artist_index.c#L166)
+  - `device()`: [tests/hd_artist_index.c:199](../tests/hd_artist_index.c#L199)
+  - `renew()`: [tests/hd_artist_index.c:204](../tests/hd_artist_index.c#L204)
+  - `populate()`: [tests/hd_artist_index.c:216](../tests/hd_artist_index.c#L216)
+  - `inspect_all()`: [tests/hd_artist_index.c:226](../tests/hd_artist_index.c#L226)
+  - `ensure_all()`: [tests/hd_artist_index.c:234](../tests/hd_artist_index.c#L234)
+  - `create_all()`: [tests/hd_artist_index.c:243](../tests/hd_artist_index.c#L243)
+  - `main()`: [tests/hd_artist_index.c:257](../tests/hd_artist_index.c#L257)
 - [tests/hd_artist_probe.c](../tests/hd_artist_probe.c)
   - `u16()`: [tests/hd_artist_probe.c:16](../tests/hd_artist_probe.c#L16)
   - `u32()`: [tests/hd_artist_probe.c:17](../tests/hd_artist_probe.c#L17)
@@ -1290,24 +1485,86 @@ replace device authentication, transfer and readback tests on real hardware.
   - `reset()`: [tests/hd_artist_probe.c:109](../tests/hd_artist_probe.c#L109)
   - `run()`: [tests/hd_artist_probe.c:115](../tests/hd_artist_probe.c#L115)
   - `main()`: [tests/hd_artist_probe.c:123](../tests/hd_artist_probe.c#L123)
+- [tests/hd_artist_replace.c](../tests/hd_artist_replace.c)
+  - `zune_set_error()`: [tests/hd_artist_replace.c:43](../tests/hd_artist_replace.c#L43)
+  - `zune_clear_error()`: [tests/hd_artist_replace.c:44](../tests/hd_artist_replace.c#L44)
+  - `zune_get_error()`: [tests/hd_artist_replace.c:45](../tests/hd_artist_replace.c#L45)
+  - `zune_free_albums()`: [tests/hd_artist_replace.c:46](../tests/hd_artist_replace.c#L46)
+  - `check()`: [tests/hd_artist_replace.c:49](../tests/hd_artist_replace.c#L49)
+  - `put16()`: [tests/hd_artist_replace.c:54](../tests/hd_artist_replace.c#L54)
+  - `put32()`: [tests/hd_artist_replace.c:55](../tests/hd_artist_replace.c#L55)
+  - `wire()`: [tests/hd_artist_replace.c:56](../tests/hd_artist_replace.c#L56)
+  - `find()`: [tests/hd_artist_replace.c:61](../tests/hd_artist_replace.c#L61)
+  - `has_artist()`: [tests/hd_artist_replace.c:65](../tests/hd_artist_replace.c#L65)
+  - `add()`: [tests/hd_artist_replace.c:68](../tests/hd_artist_replace.c#L68)
+  - `fixture()`: [tests/hd_artist_replace.c:76](../tests/hd_artist_replace.c#L76)
+  - `reconnect()`: [tests/hd_artist_replace.c:95](../tests/hd_artist_replace.c#L95)
+  - `op()`: [tests/hd_artist_replace.c:104](../tests/hd_artist_replace.c#L104)
+  - `mtp_get_object_handles()`: [tests/hd_artist_replace.c:115](../tests/hd_artist_replace.c#L115)
+  - `prop()`: [tests/hd_artist_replace.c:124](../tests/hd_artist_replace.c#L124)
+  - `mtp_get_object_prop_value()`: [tests/hd_artist_replace.c:141](../tests/hd_artist_replace.c#L141)
+  - `mtp_get_object_references()`: [tests/hd_artist_replace.c:149](../tests/hd_artist_replace.c#L149)
+  - `mtp_send_object()`: [tests/hd_artist_replace.c:158](../tests/hd_artist_replace.c#L158)
+  - `take_string()`: [tests/hd_artist_replace.c:164](../tests/hd_artist_replace.c#L164)
+  - `ptp_transaction()`: [tests/hd_artist_replace.c:165](../tests/hd_artist_replace.c#L165)
+  - `make_plan()`: [tests/hd_artist_replace.c:237](../tests/hd_artist_replace.c#L237)
+  - `run()`: [tests/hd_artist_replace.c:242](../tests/hd_artist_replace.c#L242)
+  - `save()`: [tests/hd_artist_replace.c:244](../tests/hd_artist_replace.c#L244)
+  - `same_as_saved()`: [tests/hd_artist_replace.c:245](../tests/hd_artist_replace.c#L245)
+  - `refused_before_writes()`: [tests/hd_artist_replace.c:246](../tests/hd_artist_replace.c#L246)
+  - `test_clean()`: [tests/hd_artist_replace.c:252](../tests/hd_artist_replace.c#L252)
+  - `test_every_cut()`: [tests/hd_artist_replace.c:283](../tests/hd_artist_replace.c#L283)
+  - `test_plan_cuts()`: [tests/hd_artist_replace.c:313](../tests/hd_artist_replace.c#L313)
+  - `mutate_parent()`: [tests/hd_artist_replace.c:325](../tests/hd_artist_replace.c#L325)
+  - `test_refusals()`: [tests/hd_artist_replace.c:327](../tests/hd_artist_replace.c#L327)
+  - `free_planned()`: [tests/hd_artist_replace.c:438](../tests/hd_artist_replace.c#L438)
+  - `plan_both()`: [tests/hd_artist_replace.c:442](../tests/hd_artist_replace.c#L442)
+  - `run_both()`: [tests/hd_artist_replace.c:446](../tests/hd_artist_replace.c#L446)
+  - `reconnect_both()`: [tests/hd_artist_replace.c:452](../tests/hd_artist_replace.c#L452)
+  - `both_complete()`: [tests/hd_artist_replace.c:459](../tests/hd_artist_replace.c#L459)
+  - `test_batch_clean()`: [tests/hd_artist_replace.c:466](../tests/hd_artist_replace.c#L466)
+  - `test_batch_cuts()`: [tests/hd_artist_replace.c:516](../tests/hd_artist_replace.c#L516)
+  - `test_batch_refusals()`: [tests/hd_artist_replace.c:554](../tests/hd_artist_replace.c#L554)
+  - `main()`: [tests/hd_artist_replace.c:642](../tests/hd_artist_replace.c#L642)
 - [tests/hd_artwork_api.c](../tests/hd_artwork_api.c)
-  - `test_now()`: [tests/hd_artwork_api.c:5](../tests/hd_artwork_api.c#L5)
-  - `test_pause()`: [tests/hd_artwork_api.c:6](../tests/hd_artwork_api.c#L6)
-  - `zune_set_error()`: [tests/hd_artwork_api.c:20](../tests/hd_artwork_api.c#L20)
-  - `zune_clear_error()`: [tests/hd_artwork_api.c:21](../tests/hd_artwork_api.c#L21)
-  - `mtp_get_object_handles()`: [tests/hd_artwork_api.c:22](../tests/hd_artwork_api.c#L22)
-  - `mtp_get_object_prop_value()`: [tests/hd_artwork_api.c:28](../tests/hd_artwork_api.c#L28)
-  - `mtp_get_object_references()`: [tests/hd_artwork_api.c:40](../tests/hd_artwork_api.c#L40)
-  - `zune_free_albums()`: [tests/hd_artwork_api.c:43](../tests/hd_artwork_api.c#L43)
-  - `mtp_send_object()`: [tests/hd_artwork_api.c:47](../tests/hd_artwork_api.c#L47)
-  - `ptp_transaction()`: [tests/hd_artwork_api.c:50](../tests/hd_artwork_api.c#L50)
-  - `check()`: [tests/hd_artwork_api.c:83](../tests/hd_artwork_api.c#L83)
-  - `device()`: [tests/hd_artwork_api.c:84](../tests/hd_artwork_api.c#L84)
-  - `reset()`: [tests/hd_artwork_api.c:85](../tests/hd_artwork_api.c#L85)
-  - `ready()`: [tests/hd_artwork_api.c:86](../tests/hd_artwork_api.c#L86)
-  - `uncertain_ready()`: [tests/hd_artwork_api.c:87](../tests/hd_artwork_api.c#L87)
-  - `emit_ok()`: [tests/hd_artwork_api.c:88](../tests/hd_artwork_api.c#L88)
-  - `main()`: [tests/hd_artwork_api.c:89](../tests/hd_artwork_api.c#L89)
+  - `test_now()`: [tests/hd_artwork_api.c:6](../tests/hd_artwork_api.c#L6)
+  - `test_pause()`: [tests/hd_artwork_api.c:7](../tests/hd_artwork_api.c#L7)
+  - `zune_set_error()`: [tests/hd_artwork_api.c:24](../tests/hd_artwork_api.c#L24)
+  - `zune_clear_error()`: [tests/hd_artwork_api.c:25](../tests/hd_artwork_api.c#L25)
+  - `zune_get_error()`: [tests/hd_artwork_api.c:26](../tests/hd_artwork_api.c#L26)
+  - `mtp_get_object_handles()`: [tests/hd_artwork_api.c:27](../tests/hd_artwork_api.c#L27)
+  - `mtp_get_object_prop_value()`: [tests/hd_artwork_api.c:33](../tests/hd_artwork_api.c#L33)
+  - `mtp_get_object_references()`: [tests/hd_artwork_api.c:52](../tests/hd_artwork_api.c#L52)
+  - `zune_free_albums()`: [tests/hd_artwork_api.c:55](../tests/hd_artwork_api.c#L55)
+  - `mtp_send_object()`: [tests/hd_artwork_api.c:59](../tests/hd_artwork_api.c#L59)
+  - `ptp_transaction()`: [tests/hd_artwork_api.c:62](../tests/hd_artwork_api.c#L62)
+  - `check()`: [tests/hd_artwork_api.c:104](../tests/hd_artwork_api.c#L104)
+  - `hd_test_cancel_soon()`: [tests/hd_artwork_api.c:107](../tests/hd_artwork_api.c#L107)
+  - `device()`: [tests/hd_artwork_api.c:110](../tests/hd_artwork_api.c#L110)
+  - `renew()`: [tests/hd_artwork_api.c:112](../tests/hd_artwork_api.c#L112)
+  - `reset()`: [tests/hd_artwork_api.c:113](../tests/hd_artwork_api.c#L113)
+  - `ready()`: [tests/hd_artwork_api.c:114](../tests/hd_artwork_api.c#L114)
+  - `uncertain_ready()`: [tests/hd_artwork_api.c:115](../tests/hd_artwork_api.c#L115)
+  - `progress_log()`: [tests/hd_artwork_api.c:117](../tests/hd_artwork_api.c#L117)
+  - `emit_ok()`: [tests/hd_artwork_api.c:122](../tests/hd_artwork_api.c#L122)
+  - `main()`: [tests/hd_artwork_api.c:123](../tests/hd_artwork_api.c#L123)
+- [tests/hd_artwork_enrollment.c](../tests/hd_artwork_enrollment.c)
+  - `zune_set_error()`: [tests/hd_artwork_enrollment.c:14](../tests/hd_artwork_enrollment.c#L14)
+  - `zune_clear_error()`: [tests/hd_artwork_enrollment.c:15](../tests/hd_artwork_enrollment.c#L15)
+  - `zune_get_error()`: [tests/hd_artwork_enrollment.c:16](../tests/hd_artwork_enrollment.c#L16)
+  - `mtp_get_object_handles()`: [tests/hd_artwork_enrollment.c:17](../tests/hd_artwork_enrollment.c#L17)
+  - `mtp_get_object_prop_value()`: [tests/hd_artwork_enrollment.c:24](../tests/hd_artwork_enrollment.c#L24)
+  - `mtp_get_object_references()`: [tests/hd_artwork_enrollment.c:35](../tests/hd_artwork_enrollment.c#L35)
+  - `mtp_send_object()`: [tests/hd_artwork_enrollment.c:36](../tests/hd_artwork_enrollment.c#L36)
+  - `zune_free_albums()`: [tests/hd_artwork_enrollment.c:37](../tests/hd_artwork_enrollment.c#L37)
+  - `put16()`: [tests/hd_artwork_enrollment.c:39](../tests/hd_artwork_enrollment.c#L39)
+  - `put32()`: [tests/hd_artwork_enrollment.c:40](../tests/hd_artwork_enrollment.c#L40)
+  - `wire_ascii()`: [tests/hd_artwork_enrollment.c:41](../tests/hd_artwork_enrollment.c#L41)
+  - `check()`: [tests/hd_artwork_enrollment.c:46](../tests/hd_artwork_enrollment.c#L46)
+  - `reset()`: [tests/hd_artwork_enrollment.c:49](../tests/hd_artwork_enrollment.c#L49)
+  - `ptp_transaction()`: [tests/hd_artwork_enrollment.c:61](../tests/hd_artwork_enrollment.c#L61)
+  - `snapshot()`: [tests/hd_artwork_enrollment.c:136](../tests/hd_artwork_enrollment.c#L136)
+  - `main()`: [tests/hd_artwork_enrollment.c:141](../tests/hd_artwork_enrollment.c#L141)
 - [tests/hd_cli_teardown.c](../tests/hd_cli_teardown.c)
   - `close_usb()`: [tests/hd_cli_teardown.c:5](../tests/hd_cli_teardown.c#L5)
   - `zune_sever()`: [tests/hd_cli_teardown.c:11](../tests/hd_cli_teardown.c#L11)
@@ -1349,7 +1606,9 @@ replace device authentication, transfer and readback tests on real hardware.
   - `biography_test()`: [tests/hd_image_server.c:853](../tests/hd_image_server.c#L853)
   - `port_input()`: [tests/hd_image_server.c:908](../tests/hd_image_server.c#L908)
   - `concurrent_capacity_test()`: [tests/hd_image_server.c:915](../tests/hd_image_server.c#L915)
-  - `main()`: [tests/hd_image_server.c:983](../tests/hd_image_server.c#L983)
+  - `table_init()`: [tests/hd_image_server.c:987](../tests/hd_image_server.c#L987)
+  - `catalog_table_test()`: [tests/hd_image_server.c:999](../tests/hd_image_server.c#L999)
+  - `main()`: [tests/hd_image_server.c:1052](../tests/hd_image_server.c#L1052)
 - [tests/hd_network_probe.c](../tests/hd_network_probe.c)
   - `test_now()`: [tests/hd_network_probe.c:12](../tests/hd_network_probe.c#L12)
   - `test_pause()`: [tests/hd_network_probe.c:13](../tests/hd_network_probe.c#L13)
@@ -1364,15 +1623,17 @@ replace device authentication, transfer and readback tests on real hardware.
   - `framing_tests()`: [tests/hd_network_probe.c:68](../tests/hd_network_probe.c#L68)
   - `diagnostic_tests()`: [tests/hd_network_probe.c:81](../tests/hd_network_probe.c#L81)
   - `startup_reply()`: [tests/hd_network_probe.c:94](../tests/hd_network_probe.c#L94)
-  - `startup_tests()`: [tests/hd_network_probe.c:95](../tests/hd_network_probe.c#L95)
-  - `ptp_transaction()`: [tests/hd_network_probe.c:125](../tests/hd_network_probe.c#L125)
-  - `lifecycle_tick()`: [tests/hd_network_probe.c:154](../tests/hd_network_probe.c#L154)
-  - `budget_tick()`: [tests/hd_network_probe.c:162](../tests/hd_network_probe.c#L162)
-  - `run_transport()`: [tests/hd_network_probe.c:168](../tests/hd_network_probe.c#L168)
-  - `image_emit()`: [tests/hd_network_probe.c:230](../tests/hd_network_probe.c#L230)
-  - `image_input()`: [tests/hd_network_probe.c:231](../tests/hd_network_probe.c#L231)
-  - `observed_ack_budget_test()`: [tests/hd_network_probe.c:232](../tests/hd_network_probe.c#L232)
-  - `main()`: [tests/hd_network_probe.c:261](../tests/hd_network_probe.c#L261)
+  - `startup_tests()`: [tests/hd_network_probe.c:98](../tests/hd_network_probe.c#L98)
+  - `ptp_transaction()`: [tests/hd_network_probe.c:173](../tests/hd_network_probe.c#L173)
+  - `lifecycle_tick()`: [tests/hd_network_probe.c:212](../tests/hd_network_probe.c#L212)
+  - `budget_tick()`: [tests/hd_network_probe.c:220](../tests/hd_network_probe.c#L220)
+  - `run_transport()`: [tests/hd_network_probe.c:226](../tests/hd_network_probe.c#L226)
+  - `image_emit()`: [tests/hd_network_probe.c:325](../tests/hd_network_probe.c#L325)
+  - `image_input()`: [tests/hd_network_probe.c:326](../tests/hd_network_probe.c#L326)
+  - `observed_ack_budget_test()`: [tests/hd_network_probe.c:327](../tests/hd_network_probe.c#L327)
+  - `hold_tick()`: [tests/hd_network_probe.c:361](../tests/hd_network_probe.c#L361)
+  - `hold_tests()`: [tests/hd_network_probe.c:367](../tests/hd_network_probe.c#L367)
+  - `main()`: [tests/hd_network_probe.c:397](../tests/hd_network_probe.c#L397)
 - [tests/hd_tunnel_probe.c](../tests/hd_tunnel_probe.c)
   - `fake_now()`: [tests/hd_tunnel_probe.c:28](../tests/hd_tunnel_probe.c#L28)
   - `fake_pause()`: [tests/hd_tunnel_probe.c:29](../tests/hd_tunnel_probe.c#L29)
@@ -1451,6 +1712,25 @@ replace device authentication, transfer and readback tests on real hardware.
   - `ptp_transaction()`: [tests/mtpz-nullcheck.c:139](../tests/mtpz-nullcheck.c#L139)
   - `ptp_set_device_prop_value()`: [tests/mtpz-nullcheck.c:167](../tests/mtpz-nullcheck.c#L167)
   - `main()`: [tests/mtpz-nullcheck.c:172](../tests/mtpz-nullcheck.c#L172)
+- [tests/orphan_tracks.c](../tests/orphan_tracks.c)
+  - `check()`: [tests/orphan_tracks.c:12](../tests/orphan_tracks.c#L12)
+  - `zune_set_error()`: [tests/orphan_tracks.c:17](../tests/orphan_tracks.c#L17)
+  - `zune_clear_error()`: [tests/orphan_tracks.c:20](../tests/orphan_tracks.c#L20)
+  - `zune_autopsy_name()`: [tests/orphan_tracks.c:21](../tests/orphan_tracks.c#L21)
+  - `zune_get_albums_checked()`: [tests/orphan_tracks.c:26](../tests/orphan_tracks.c#L26)
+  - `mtp_set_object_prop_value_str()`: [tests/orphan_tracks.c:43](../tests/orphan_tracks.c#L43)
+  - `mtp_set_object_prop_value_u16()`: [tests/orphan_tracks.c:48](../tests/orphan_tracks.c#L48)
+  - `zune_free_tracks()`: [tests/orphan_tracks.c:52](../tests/orphan_tracks.c#L52)
+  - `mtp_get_object_handles()`: [tests/orphan_tracks.c:65](../tests/orphan_tracks.c#L65)
+  - `mtp_get_object_info()`: [tests/orphan_tracks.c:75](../tests/orphan_tracks.c#L75)
+  - `mtp_free_object_info()`: [tests/orphan_tracks.c:91](../tests/orphan_tracks.c#L91)
+  - `text()`: [tests/orphan_tracks.c:95](../tests/orphan_tracks.c#L95)
+  - `mtp_ucs2_to_string()`: [tests/orphan_tracks.c:103](../tests/orphan_tracks.c#L103)
+  - `mtp_get_object_prop_value()`: [tests/orphan_tracks.c:106](../tests/orphan_tracks.c#L106)
+  - `device()`: [tests/orphan_tracks.c:124](../tests/orphan_tracks.c#L124)
+  - `reset()`: [tests/orphan_tracks.c:129](../tests/orphan_tracks.c#L129)
+  - `find()`: [tests/orphan_tracks.c:133](../tests/orphan_tracks.c#L133)
+  - `main()`: [tests/orphan_tracks.c:138](../tests/orphan_tracks.c#L138)
 - [tests/photo-upload.c](../tests/photo-upload.c)
   - `zune_set_error()`: [tests/photo-upload.c:14](../tests/photo-upload.c#L14)
   - `zune_clear_error()`: [tests/photo-upload.c:22](../tests/photo-upload.c#L22)
@@ -1510,6 +1790,33 @@ replace device authentication, transfer and readback tests on real hardware.
   - `reset()`: [tests/ptp-cancel.c:107](../tests/ptp-cancel.c#L107)
   - `session()`: [tests/ptp-cancel.c:114](../tests/ptp-cancel.c#L114)
   - `main()`: [tests/ptp-cancel.c:123](../tests/ptp-cancel.c#L123)
+- [tests/ptp-stale.c](../tests/ptp-stale.c)
+  - `check()`: [tests/ptp-stale.c:17](../tests/ptp-stale.c#L17)
+  - `zune_set_error()`: [tests/ptp-stale.c:23](../tests/ptp-stale.c#L23)
+  - `zune_clear_error()`: [tests/ptp-stale.c:29](../tests/ptp-stale.c#L29)
+  - `zune_get_error()`: [tests/ptp-stale.c:30](../tests/ptp-stale.c#L30)
+  - `zune_autopsy_name()`: [tests/ptp-stale.c:31](../tests/ptp-stale.c#L31)
+  - `zune_is_aborted()`: [tests/ptp-stale.c:32](../tests/ptp-stale.c#L32)
+  - `usleep()`: [tests/ptp-stale.c:36](../tests/ptp-stale.c#L36)
+  - `__wrap_clock_gettime()`: [tests/ptp-stale.c:38](../tests/ptp-stale.c#L38)
+  - `put16()`: [tests/ptp-stale.c:51](../tests/ptp-stale.c#L51)
+  - `put32()`: [tests/ptp-stale.c:52](../tests/ptp-stale.c#L52)
+  - `enqueue()`: [tests/ptp-stale.c:54](../tests/ptp-stale.c#L54)
+  - `pending()`: [tests/ptp-stale.c:62](../tests/ptp-stale.c#L62)
+  - `reset()`: [tests/ptp-stale.c:63](../tests/ptp-stale.c#L63)
+  - `response()`: [tests/ptp-stale.c:70](../tests/ptp-stale.c#L70)
+  - `pattern()`: [tests/ptp-stale.c:76](../tests/ptp-stale.c#L76)
+  - `data()`: [tests/ptp-stale.c:79](../tests/ptp-stale.c#L79)
+  - `fake_read()`: [tests/ptp-stale.c:90](../tests/ptp-stale.c#L90)
+  - `fake_write()`: [tests/ptp-stale.c:115](../tests/ptp-stale.c#L115)
+  - `fake_halt()`: [tests/ptp-stale.c:127](../tests/ptp-stale.c#L127)
+  - `session()`: [tests/ptp-stale.c:135](../tests/ptp-stale.c#L135)
+  - `nodata()`: [tests/ptp-stale.c:144](../tests/ptp-stale.c#L144)
+  - `getdata()`: [tests/ptp-stale.c:149](../tests/ptp-stale.c#L149)
+  - `pattern_ok()`: [tests/ptp-stale.c:154](../tests/ptp-stale.c#L154)
+  - `ptp_cases()`: [tests/ptp-stale.c:159](../tests/ptp-stale.c#L159)
+  - `upload_case()`: [tests/ptp-stale.c:347](../tests/ptp-stale.c#L347)
+  - `main()`: [tests/ptp-stale.c:390](../tests/ptp-stale.c#L390)
 - [tests/ptp_file_adapter.c](../tests/ptp_file_adapter.c)
   - `ptp_transaction_file()`: [tests/ptp_file_adapter.c:8](../tests/ptp_file_adapter.c#L8)
 - [tests/ptp_optional_data.c](../tests/ptp_optional_data.c)
@@ -1523,6 +1830,7 @@ replace device authentication, transfer and readback tests on real hardware.
   - `idle()`: [tests/ptp_optional_data.c:40](../tests/ptp_optional_data.c#L40)
   - `main()`: [tests/ptp_optional_data.c:41](../tests/ptp_optional_data.c#L41)
 - [tests/run-abort-flags.sh](../tests/run-abort-flags.sh)
+- [tests/run-artist-index.sh](../tests/run-artist-index.sh)
 - [tests/run-artist-reuse.sh](../tests/run-artist-reuse.sh)
 - [tests/run-audiobook-gate.sh](../tests/run-audiobook-gate.sh)
 - [tests/run-audiobook-protocol.sh](../tests/run-audiobook-protocol.sh)
@@ -1539,8 +1847,11 @@ replace device authentication, transfer and readback tests on real hardware.
 - [tests/run-hd-art-gallery.sh](../tests/run-hd-art-gallery.sh)
 - [tests/run-hd-art-journal.sh](../tests/run-hd-art-journal.sh)
 - [tests/run-hd-artist-binding.sh](../tests/run-hd-artist-binding.sh)
+- [tests/run-hd-artist-index.sh](../tests/run-hd-artist-index.sh)
 - [tests/run-hd-artist-probe.sh](../tests/run-hd-artist-probe.sh)
+- [tests/run-hd-artist-replace.sh](../tests/run-hd-artist-replace.sh)
 - [tests/run-hd-artwork-api.sh](../tests/run-hd-artwork-api.sh)
+- [tests/run-hd-artwork-enrollment.sh](../tests/run-hd-artwork-enrollment.sh)
 - [tests/run-hd-cli-teardown.sh](../tests/run-hd-cli-teardown.sh)
 - [tests/run-hd-http-init.sh](../tests/run-hd-http-init.sh)
 - [tests/run-hd-image-server.sh](../tests/run-hd-image-server.sh)
@@ -1553,22 +1864,28 @@ replace device authentication, transfer and readback tests on real hardware.
 - [tests/run-mtp-unpack.sh](../tests/run-mtp-unpack.sh)
 - [tests/run-mtpz-keys.sh](../tests/run-mtpz-keys.sh)
 - [tests/run-mtpz-nullcheck.sh](../tests/run-mtpz-nullcheck.sh)
+- [tests/run-orphan-tracks.sh](../tests/run-orphan-tracks.sh)
 - [tests/run-photo-upload.sh](../tests/run-photo-upload.sh)
 - [tests/run-podcast-state.sh](../tests/run-podcast-state.sh)
 - [tests/run-podcasts.sh](../tests/run-podcasts.sh)
 - [tests/run-ptp-cancel.sh](../tests/run-ptp-cancel.sh)
 - [tests/run-ptp-optional-data.sh](../tests/run-ptp-optional-data.sh)
+- [tests/run-ptp-stale.sh](../tests/run-ptp-stale.sh)
 - [tests/run-send-retry.sh](../tests/run-send-retry.sh)
 - [tests/run-shrink-giants.sh](../tests/run-shrink-giants.sh)
 - [tests/run-spoken-inventory.sh](../tests/run-spoken-inventory.sh)
 - [tests/run-symbols.sh](../tests/run-symbols.sh)
+- [tests/run-sync-notify.sh](../tests/run-sync-notify.sh)
 - [tests/run-tool-exec.sh](../tests/run-tool-exec.sh)
 - [tests/run-transcode-profiles.sh](../tests/run-transcode-profiles.sh)
 - [tests/run-upload-engine.sh](../tests/run-upload-engine.sh)
 - [tests/run-upload-stream.sh](../tests/run-upload-stream.sh)
+- [tests/run-vault.sh](../tests/run-vault.sh)
 - [tests/run-video-named.sh](../tests/run-video-named.sh)
 - [tests/run-wiretap.sh](../tests/run-wiretap.sh)
+- [tests/run-zmdb-capacity.sh](../tests/run-zmdb-capacity.sh)
 - [tests/run-zmdb-hostile.sh](../tests/run-zmdb-hostile.sh)
+- [tests/run-zmdb-patience.sh](../tests/run-zmdb-patience.sh)
 - [tests/run-zmdb-transport.sh](../tests/run-zmdb-transport.sh)
 - [tests/send-retry.c](../tests/send-retry.c)
   - `zune_set_error()`: [tests/send-retry.c:16](../tests/send-retry.c#L16)
@@ -1583,12 +1900,13 @@ replace device authentication, transfer and readback tests on real hardware.
   - `write_file()`: [tests/send-retry.c:80](../tests/send-retry.c#L80)
   - `main()`: [tests/send-retry.c:86](../tests/send-retry.c#L86)
 - [tests/shrink-giants.c](../tests/shrink-giants.c)
-  - `check()`: [tests/shrink-giants.c:12](../tests/shrink-giants.c#L12)
-  - `decode_golden()`: [tests/shrink-giants.c:136](../tests/shrink-giants.c#L136)
-  - `decode_bounds()`: [tests/shrink-giants.c:181](../tests/shrink-giants.c#L181)
-  - `bytes()`: [tests/shrink-giants.c:199](../tests/shrink-giants.c#L199)
-  - `names()`: [tests/shrink-giants.c:213](../tests/shrink-giants.c#L213)
-  - `main()`: [tests/shrink-giants.c:233](../tests/shrink-giants.c#L233)
+  - `check()`: [tests/shrink-giants.c:13](../tests/shrink-giants.c#L13)
+  - `decode_golden()`: [tests/shrink-giants.c:139](../tests/shrink-giants.c#L139)
+  - `decode_bounds()`: [tests/shrink-giants.c:184](../tests/shrink-giants.c#L184)
+  - `decode_separators()`: [tests/shrink-giants.c:230](../tests/shrink-giants.c#L230)
+  - `bytes()`: [tests/shrink-giants.c:251](../tests/shrink-giants.c#L251)
+  - `names()`: [tests/shrink-giants.c:265](../tests/shrink-giants.c#L265)
+  - `main()`: [tests/shrink-giants.c:285](../tests/shrink-giants.c#L285)
 - [tests/spoken-inventory.c](../tests/spoken-inventory.c)
   - `zune_set_error()`: [tests/spoken-inventory.c:9](../tests/spoken-inventory.c#L9)
   - `zune_clear_error()`: [tests/spoken-inventory.c:12](../tests/spoken-inventory.c#L12)
@@ -1604,6 +1922,14 @@ replace device authentication, transfer and readback tests on real hardware.
   - `main()`: [tests/spoken-inventory.c:74](../tests/spoken-inventory.c#L74)
 - [tests/symbols.c](../tests/symbols.c)
   - `main()`: [tests/symbols.c:11](../tests/symbols.c#L11)
+- [tests/sync_notify.c](../tests/sync_notify.c)
+  - `zune_clear_error()`: [tests/sync_notify.c:13](../tests/sync_notify.c#L13)
+  - `zune_set_error()`: [tests/sync_notify.c:14](../tests/sync_notify.c#L14)
+  - `ptp_transaction()`: [tests/sync_notify.c:15](../tests/sync_notify.c#L15)
+  - `check()`: [tests/sync_notify.c:26](../tests/sync_notify.c#L26)
+  - `expected()`: [tests/sync_notify.c:30](../tests/sync_notify.c#L30)
+  - `notify()`: [tests/sync_notify.c:36](../tests/sync_notify.c#L36)
+  - `main()`: [tests/sync_notify.c:44](../tests/sync_notify.c#L44)
 - [tests/tool_exec.c](../tests/tool_exec.c)
   - `zune_set_error()`: [tests/tool_exec.c:19](../tests/tool_exec.c#L19)
   - `zune_clear_error()`: [tests/tool_exec.c:25](../tests/tool_exec.c#L25)
@@ -1661,6 +1987,17 @@ replace device authentication, transfer and readback tests on real hardware.
   - `fake_halt()`: [tests/upload-stream.c:93](../tests/upload-stream.c#L93)
   - `upload()`: [tests/upload-stream.c:98](../tests/upload-stream.c#L98)
   - `main()`: [tests/upload-stream.c:115](../tests/upload-stream.c#L115)
+- [tests/vault.c](../tests/vault.c)
+  - `zune_clear_error()`: [tests/vault.c:15](../tests/vault.c#L15)
+  - `zune_set_error()`: [tests/vault.c:16](../tests/vault.c#L16)
+  - `note()`: [tests/vault.c:17](../tests/vault.c#L17)
+  - `ptp_get_device_prop_value()`: [tests/vault.c:19](../tests/vault.c#L19)
+  - `ptp_transaction()`: [tests/vault.c:27](../tests/vault.c#L27)
+  - `mtpz_handshake()`: [tests/vault.c:54](../tests/vault.c#L54)
+  - `check()`: [tests/vault.c:56](../tests/vault.c#L56)
+  - `hd()`: [tests/vault.c:60](../tests/vault.c#L60)
+  - `reset()`: [tests/vault.c:65](../tests/vault.c#L65)
+  - `main()`: [tests/vault.c:70](../tests/vault.c#L70)
 - [tests/video_named.c](../tests/video_named.c)
   - `check()`: [tests/video_named.c:20](../tests/video_named.c#L20)
   - `property()`: [tests/video_named.c:26](../tests/video_named.c#L26)
@@ -1690,6 +2027,26 @@ replace device authentication, transfer and readback tests on real hardware.
   - `replace_self()`: [tests/wiretap.c:87](../tests/wiretap.c#L87)
   - `log_many()`: [tests/wiretap.c:94](../tests/wiretap.c#L94)
   - `main()`: [tests/wiretap.c:100](../tests/wiretap.c#L100)
+- [tests/zmdb-capacity.c](../tests/zmdb-capacity.c)
+  - `zune_set_error()`: [tests/zmdb-capacity.c:13](../tests/zmdb-capacity.c#L13)
+  - `zune_clear_error()`: [tests/zmdb-capacity.c:19](../tests/zmdb-capacity.c#L19)
+  - `zune_get_error()`: [tests/zmdb-capacity.c:20](../tests/zmdb-capacity.c#L20)
+  - `zune_zmdb_read_payload()`: [tests/zmdb-capacity.c:21](../tests/zmdb-capacity.c#L21)
+  - `zune_zmdb_read_response()`: [tests/zmdb-capacity.c:25](../tests/zmdb-capacity.c#L25)
+  - `zune_get_playlists()`: [tests/zmdb-capacity.c:30](../tests/zmdb-capacity.c#L30)
+  - `zune_free_videos()`: [tests/zmdb-capacity.c:35](../tests/zmdb-capacity.c#L35)
+  - `check()`: [tests/zmdb-capacity.c:45](../tests/zmdb-capacity.c#L45)
+  - `put16()`: [tests/zmdb-capacity.c:53](../tests/zmdb-capacity.c#L53)
+  - `put32()`: [tests/zmdb-capacity.c:54](../tests/zmdb-capacity.c#L54)
+  - `atom()`: [tests/zmdb-capacity.c:65](../tests/zmdb-capacity.c#L65)
+  - `set_desc()`: [tests/zmdb-capacity.c:67](../tests/zmdb-capacity.c#L67)
+  - `add()`: [tests/zmdb-capacity.c:75](../tests/zmdb-capacity.c#L75)
+  - `atoms()`: [tests/zmdb-capacity.c:90](../tests/zmdb-capacity.c#L90)
+  - `build()`: [tests/zmdb-capacity.c:99](../tests/zmdb-capacity.c#L99)
+  - `named()`: [tests/zmdb-capacity.c:177](../tests/zmdb-capacity.c#L177)
+  - `large()`: [tests/zmdb-capacity.c:183](../tests/zmdb-capacity.c#L183)
+  - `over_bound()`: [tests/zmdb-capacity.c:235](../tests/zmdb-capacity.c#L235)
+  - `main()`: [tests/zmdb-capacity.c:267](../tests/zmdb-capacity.c#L267)
 - [tests/zmdb-hostile.c](../tests/zmdb-hostile.c)
   - `zune_set_error()`: [tests/zmdb-hostile.c:17](../tests/zmdb-hostile.c#L17)
   - `zune_clear_error()`: [tests/zmdb-hostile.c:23](../tests/zmdb-hostile.c#L23)
@@ -1714,7 +2071,28 @@ replace device authentication, transfer and readback tests on real hardware.
   - `classic_table_bound()`: [tests/zmdb-hostile.c:428](../tests/zmdb-hostile.c#L428)
   - `build_compact_classic()`: [tests/zmdb-hostile.c:446](../tests/zmdb-hostile.c#L446)
   - `compact_classic_cases()`: [tests/zmdb-hostile.c:469](../tests/zmdb-hostile.c#L469)
-  - `main()`: [tests/zmdb-hostile.c:504](../tests/zmdb-hostile.c#L504)
+  - `rename_record()`: [tests/zmdb-hostile.c:506](../tests/zmdb-hostile.c#L506)
+  - `placeholder_cases()`: [tests/zmdb-hostile.c:523](../tests/zmdb-hostile.c#L523)
+  - `main()`: [tests/zmdb-hostile.c:561](../tests/zmdb-hostile.c#L561)
+- [tests/zmdb-patience.c](../tests/zmdb-patience.c)
+  - `zune_set_error()`: [tests/zmdb-patience.c:13](../tests/zmdb-patience.c#L13)
+  - `zune_clear_error()`: [tests/zmdb-patience.c:19](../tests/zmdb-patience.c#L19)
+  - `check()`: [tests/zmdb-patience.c:22](../tests/zmdb-patience.c#L22)
+  - `usleep()`: [tests/zmdb-patience.c:30](../tests/zmdb-patience.c#L30)
+  - `__wrap_clock_gettime()`: [tests/zmdb-patience.c:32](../tests/zmdb-patience.c#L32)
+  - `put16()`: [tests/zmdb-patience.c:45](../tests/zmdb-patience.c#L45)
+  - `put32()`: [tests/zmdb-patience.c:46](../tests/zmdb-patience.c#L46)
+  - `enqueue()`: [tests/zmdb-patience.c:48](../tests/zmdb-patience.c#L48)
+  - `pending()`: [tests/zmdb-patience.c:56](../tests/zmdb-patience.c#L56)
+  - `reset()`: [tests/zmdb-patience.c:57](../tests/zmdb-patience.c#L57)
+  - `fake_read()`: [tests/zmdb-patience.c:64](../tests/zmdb-patience.c#L64)
+  - `fake_write()`: [tests/zmdb-patience.c:84](../tests/zmdb-patience.c#L84)
+  - `byte_at()`: [tests/zmdb-patience.c:96](../tests/zmdb-patience.c#L96)
+  - `response()`: [tests/zmdb-patience.c:98](../tests/zmdb-patience.c#L98)
+  - `zmdb()`: [tests/zmdb-patience.c:104](../tests/zmdb-patience.c#L104)
+  - `intact()`: [tests/zmdb-patience.c:115](../tests/zmdb-patience.c#L115)
+  - `run()`: [tests/zmdb-patience.c:120](../tests/zmdb-patience.c#L120)
+  - `main()`: [tests/zmdb-patience.c:126](../tests/zmdb-patience.c#L126)
 - [tests/zmdb-transport.c](../tests/zmdb-transport.c)
   - `zune_set_error()`: [tests/zmdb-transport.c:11](../tests/zmdb-transport.c#L11)
   - `zune_clear_error()`: [tests/zmdb-transport.c:19](../tests/zmdb-transport.c#L19)
@@ -1744,6 +2122,7 @@ architecture/API narratives may describe an earlier implementation.
 | [FIRMWARE_FLASH_CAPTURE.md](FIRMWARE_FLASH_CAPTURE.md) | Zune Firmware Flash — USB Capture Guide |
 | [HARDENING_0.3.0.md](HARDENING_0.3.0.md) | Operation Clean Getaway: libzune 0.3.0 Hardening Spec |
 | [HD_ARTWORK_API.md](HD_ARTWORK_API.md) | Zune HD artist content C API |
+| [HD_ARTWORK_HANDOFF_2026-10-22.md](HD_ARTWORK_HANDOFF_2026-10-22.md) | Zune HD artist-background research: session handoff |
 | [HD_ARTWORK_RESEARCH.md](HD_ARTWORK_RESEARCH.md) | Zune HD Now Playing artist-art research |
 | [HD_ARTWORK_TRANSPORT.md](HD_ARTWORK_TRANSPORT.md) | How Zune HD artwork travels over USB |
 | [LINUX_TESTING.md](LINUX_TESTING.md) | Testing libzune on Linux |

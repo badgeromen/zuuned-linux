@@ -1,16 +1,60 @@
 #include "sync/SyncEngine.h"
+#include "sync/SleepInhibitor.h"
+#include "DeviceService.h"
+#include "DeviceWorker.h"
 #include "LibraryService.h"
 #include "library/LibraryDb.h"
 extern "C" {
 #include "id3_rewrite.h"
 #include "libav_transcode.h"
+// libzune's own error setter; zune.h is not included next to the
+// transcoder's ZuneMetadata forward declaration.
+void zune_set_error(const char *fmt, ...);
 }
 #include <QCoreApplication>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QJsonDocument>
 #include <QStandardPaths>
+#include <QTimer>
+#include <cerrno>
+#include <csignal>
 #include <cstdio>
+#include <memory>
+#include <unistd.h>
+
+// The worker's send, wrapped (run-backend.mjs): what libzune reports for it.
+namespace {
+int fakeRc; QByteArray fakeError; uint16_t fakeCode = 0x2001; bool fakeAborted; uint32_t fakeItem;
+}
+extern "C" {
+int __wrap_zune_smuggle_track_ex(void *, const char *, const char *, const char *, const char *,
+                                 const char *, uint16_t, uint32_t, void (*)(uint64_t, uint64_t, void *), void *,
+                                 uint32_t *out) {
+    if (!fakeError.isEmpty()) zune_set_error("%s", fakeError.constData());
+    if (out) *out = fakeRc == 0 ? fakeItem : 0;
+    return fakeRc;
+}
+int __wrap_zune_verify(void *, uint32_t, const char *, const char *, uint64_t) { return 0; }
+uint16_t __wrap_zune_autopsy(void *) { return fakeCode; }
+int __wrap_zune_is_aborted(void *) { return fakeAborted; }
+void __wrap_zune_clear_abort(void *) {}
+}
+
+// A connected Zune with no USB: every facade-to-worker connection is cut
+// before connection state is faked (as the spoken and HD fixtures do).
+struct DeviceSpokenTestAccess {
+    static std::unique_ptr<DeviceService> create() {
+        auto d = std::unique_ptr<DeviceService>(new DeviceService(nullptr, false));
+        QObject::disconnect(d.get(), nullptr, d->m_worker, nullptr);
+        d->m_connected = true; d->m_family = 0x00; d->m_serial = "fixture"; d->m_freeGB = 10;
+        return d;
+    }
+};
+struct HdArtworkWorkerTestAccess {
+    static void attach(DeviceWorker &w, bool live) { w.m_dev = live ? reinterpret_cast<ZuneDevice *>(quintptr(1)) : nullptr; }
+};
 
 // No DeviceService is constructed: real queue persistence and playlist state
 // transitions run against synthetic device metadata, with no worker attached.
@@ -38,6 +82,10 @@ struct SyncIdentityTestAccess {
         }
     }
     static void advance(SyncEngine &engine) { engine.advancePlaylist(); }
+    static void tempOnTheWay(SyncEngine &engine, const QString &path) {
+        engine.m_isSyncing = true; engine.m_currentTempPath = path;
+    }
+    static void finish(SyncEngine &engine, bool completed) { engine.finishSync(completed); }
     static void save(SyncEngine &engine) { engine.persistQueue(); }
     static QVariantList members(const SyncEngine &engine) {
         return engine.m_pendingPlaylists.isEmpty() ? QVariantList{} : engine.m_pendingPlaylists[0].members;
@@ -265,6 +313,228 @@ int main(int argc, char **argv) {
         check(tagEnd > 0 && out.mid(tagEnd, layer3.size() + body.size()) == layer3 + body
               && out.indexOf("TTTT", tagEnd) < 0,
               "after the rewritten tag the file holds the audio, not the second tag's bytes");
+    }
+    // ── Failure policy at scale (November 14) ──
+    // The worker reads libzune's answer for a failed send: what is left on
+    // the Zune decides whether the sync goes on.
+    {
+        DeviceWorker worker;
+        QVariantList done;
+        QObject::connect(&worker, &DeviceWorker::sendDone, &app,
+            [&](const QString &, bool ok, quint32 id, const QString &, const QString &error, int outcome) {
+                done = {ok, id, error, outcome}; });
+        auto send = [&](int rc, const char *error, uint16_t code, bool aborted = false, bool live = true) {
+            HdArtworkWorkerTestAccess::attach(worker, live);
+            fakeRc = rc; fakeError = error; fakeCode = code; fakeAborted = aborted; fakeItem = 4242; done.clear();
+            worker.doSendTrack("entry", root + "/song.mp3", "Song", "Artist", "Album", "", 1, 1000);
+            return done.value(3).toInt();
+        };
+        check(send(0, "", 0x2001) == DeviceWorker::SendSent && done.value(0).toBool() && done.value(1).toUInt() == 4242,
+              "a sent song reports its object");
+        check(send(-1, "Failed to send track (InvalidObjectFormatCode 0x200B): /a.mp3", 0x200B) == DeviceWorker::SendRefused
+              && done.value(1).toUInt() == 0, "a refused format is a clean refusal");
+        check(send(-1, "Failed to send track (StoreFull 0x200C): /a.mp3", 0x200C) == DeviceWorker::SendStoreFull,
+              "a full Zune is reported as full");
+        check(send(-1, "Failed to send track (IncompleteTransfer 0x2007): /a.mp3; new object 777 could not be removed, "
+                       "inspect it before retrying", 0x2007) == DeviceWorker::SendUncertain && done.value(1).toUInt() == 777,
+              "a partial object libzune could not remove is uncertain and keeps its handle for recovery");
+        check(send(-1, "Failed to send track (NoResponse 0x0000): /a.mp3; the device gave no usable answer and may "
+                       "hold an incomplete object", 0) == DeviceWorker::SendUncertain,
+              "an unanswered creation is uncertain");
+        check(send(-1, "Failed to send track (Transport 0x02FF): /a.mp3", 0x02ff) == DeviceWorker::SendTransport,
+              "a dead connection (object removed) stops the sync");
+        check(send(-1, "Cannot send track: /a.mp3 is missing, unreadable or changed size", 0x2001) == DeviceWorker::SendRefused,
+              "a file that could not be read is refused before anything reached the Zune");
+        check(send(-1, "Aborted: /a.mp3", 0x2001, true) == DeviceWorker::SendAborted, "a clean cancel is reported as such");
+        check(send(-1, "", 0x2001) == DeviceWorker::SendUncertain, "a failure with nothing to show for it is treated as uncertain");
+        check(send(0, "", 0x2001, false, false) == DeviceWorker::SendNoDevice && !done.value(0).toBool(),
+              "no Zune: nothing attempted");
+    }
+
+    // The engine with a fake worker: each send answers from a script.
+    struct Step { bool ok; int outcome; const char *autopsy; const char *error; };
+    const Step sent{true, DeviceWorker::SendSent, "OK", ""};
+    const Step refused{false, DeviceWorker::SendRefused, "InvalidObjectFormatCode",
+                       "Failed to send track (InvalidObjectFormatCode 0x200B): song"};
+    const Step full{false, DeviceWorker::SendStoreFull, "StoreFull", "Failed to send track (StoreFull 0x200C): song"};
+    const Step uncertain{false, DeviceWorker::SendUncertain, "NoResponse",
+                         "Failed to send track: the device gave no usable answer and may hold an incomplete object"};
+    const Step transport{false, DeviceWorker::SendTransport, "Transport", "Failed to send track (Transport 0x02FF): song"};
+    const Step aborted{false, DeviceWorker::SendAborted, "OK", "Aborted: song"};
+    const Step legacy{false, -1, "InvalidObjectFormatCode", ""};
+    // Five MPEG-1 Layer III frames: a real song as far as the sniff and the
+    // damaged-file check go.
+    QByteArray mp3;
+    for (int i = 0; i < 5; ++i) mp3 += QByteArray("\xFF\xFB\x90\x64", 4) + QByteArray(413, '\0');
+    const auto marker = data + "/inflight-send";
+    struct Outcome {
+        QVariantList buckets; QStringList sent; QHash<QString, QString> rows; bool summary = false;
+        int summaryTracks = -1, summaryFailed = -1; QString error; QVariantMap last;
+        double atForge = -1, midForge = -1; bool completed = false; bool sleepWanted = false, sleepAfterSever = false;
+    };
+    SleepInhibitor inhibitor;   // ZUUNED_SLEEP_INHIBIT=off: no logind call
+    auto runSync = [&](const QList<Step> &script, int tracks = 6) {
+        Outcome out;
+        QFile::remove(store); QFile::remove(marker);
+        auto device = DeviceSpokenTestAccess::create();
+        SyncEngine engine;
+        engine.clearQueue();
+        engine.attachDevice(device.get(), device->worker());
+        engine.attachSleepInhibitor(&inhibitor);
+        QStringList ids;
+        for (int i = 0; i < tracks; ++i) {
+            const QString path = root + QStringLiteral("/sync-%1.mp3").arg(i);
+            QFile f(path); if (!f.open(QIODevice::WriteOnly)) return out; f.write(mp3); f.close();
+            ids.append(engine.queue()->addTrack(path, QStringLiteral("Song %1").arg(i), "Artist", "Artist",
+                                                i < tracks / 2 ? "First" : "Second", "", i + 1, 60000, -1, 1000));
+        }
+        QObject::connect(&engine, &SyncEngine::workerSendTrack, &app,
+            [&](const QString &entryId, const QString &, const QString &title, const QString &, const QString &,
+                const QString &, int, int) {
+                const Step step = script.value(out.sent.size(), sent);
+                out.sent.append(title);
+                const quint32 item = 1000 + quint32(out.sent.size());
+                QTimer::singleShot(0, &engine, [&engine, entryId, step, item] {
+                    engine.onSendDone(entryId, step.ok, step.ok ? item : 0, step.autopsy, step.error, step.outcome); });
+            });
+        QObject::connect(&engine, &SyncEngine::workerForgeAlbums, &app, [&](const QVariantList &buckets) {
+            out.buckets = buckets;
+            out.atForge = engine.overallProgress();
+            const QString token = buckets.value(0).toMap().value("_forgeRunToken").toString();
+            QTimer::singleShot(0, &engine, [&, token] {
+                engine.onForgeProgress(1, 2);
+                out.midForge = engine.overallProgress();
+                engine.onForgeBatchDone(token, int(out.buckets.size()), 0);
+            });
+        });
+        QObject::connect(&engine, &SyncEngine::syncSummary, &app,
+            [&](double, int t, int, int, int, int failed, int, int) { out.summary = true; out.summaryTracks = t; out.summaryFailed = failed; });
+        QEventLoop loop;
+        QObject::connect(&engine, &SyncEngine::syncStateChanged, &loop, [&] { if (!engine.isSyncing()) loop.quit(); });
+        QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+        engine.startSync();
+        if (engine.isSyncing()) loop.exec();
+        out.completed = engine.syncCompleted();
+        out.error = engine.lastError();
+        out.last = engine.lastSync();
+        out.sleepWanted = inhibitor.wanted();
+        for (const auto &e : engine.queue()->entries()) out.rows.insert(e.title, e.status + "|" + e.statusNote);
+        // The worker severs after finalize and the session close.
+        emit device->worker()->severDone();
+        QCoreApplication::processEvents();
+        out.sleepAfterSever = inhibitor.wanted();
+        return out;
+    };
+    auto trackIds = [](const QVariantList &buckets) {
+        int n = 0;
+        for (const auto &b : buckets) n += b.toMap().value("trackIds").toList().size();
+        return n;
+    };
+    {
+        const auto out = runSync({sent, refused});
+        check(out.sent.size() == 6 && out.completed && out.summary && out.summaryTracks == 5 && out.summaryFailed == 1,
+              "one refused song is marked failed and the sync goes on to the end");
+        check(out.rows.value("Song 1").startsWith("failed|the zune doesn't accept this file format"),
+              "the refused song keeps the human reason in its row");
+        check(trackIds(out.buckets) == 5 && out.buckets.size() == 2 && !QFile::exists(marker),
+              "the album step gets every sent song and no recovery marker is left");
+        check(out.atForge > 0.66 && out.atForge < 0.67 && out.midForge > 0.83 && out.midForge < 0.84,
+              "the album step has its own share of the bar (6 songs, 2 albums, 1 artist: 6/9, then 7.5/9)");
+        check(out.sleepWanted, "the computer stays awake until the worker has finalized and closed the session");
+        check(!out.sleepAfterSever, "and may sleep once the worker severs");
+    }
+    {
+        const auto out = runSync({sent, sent, full});
+        check(out.sent.size() == 3 && out.completed && out.summaryTracks == 2 && trackIds(out.buckets) == 2,
+              "a full Zune stops the sending; the songs sent get their albums and the sync ends normally");
+        check(out.rows.value("Song 2").startsWith("failed|the zune is full")
+              && out.rows.value("Song 5").startsWith("failed|not sent: the zune is full"),
+              "the rest stay queued, marked not sent");
+        check(out.last.value("stoppedEarly").toString() == "the zune is full" && out.error.contains("Sending stopped"),
+              "the last sync says why it stopped");
+    }
+    {
+        const auto out = runSync({sent, refused, refused, refused});
+        check(out.sent.size() == 4 && out.completed && trackIds(out.buckets) == 1
+              && out.last.value("stoppedEarly").toString().contains("3 songs in a row"),
+              "three refusals in a row stop the sending, then albums and the normal end");
+    }
+    {
+        const auto out = runSync({refused, sent, refused, sent, refused, sent});
+        check(out.sent.size() == 6 && out.completed && out.summaryTracks == 3 && out.last.value("stoppedEarly").isNull(),
+              "refusals that are not in a row never stop the sync");
+    }
+    {
+        const auto out = runSync({sent, uncertain});
+        check(out.sent.size() == 2 && !out.completed && out.buckets.isEmpty() && QFile::exists(marker),
+              "a possibly incomplete object stops everything and keeps the recovery marker");
+        check(!out.sleepWanted, "a stopped sync lets the computer sleep at once");
+        QFile::remove(marker);
+    }
+    {
+        const auto out = runSync({sent, legacy});
+        check(out.sent.size() == 2 && !out.completed && QFile::exists(marker),
+              "a failure without an outcome is treated as possibly incomplete");
+        QFile::remove(marker);
+    }
+    {
+        const auto out = runSync({sent, transport});
+        check(out.sent.size() == 2 && !out.completed && out.buckets.isEmpty() && !QFile::exists(marker),
+              "a dead connection stops everything; libzune removed the object, so no marker");
+    }
+    {
+        const auto out = runSync({sent, aborted});
+        check(out.sent.size() == 2 && !out.completed && !QFile::exists(marker),
+              "a clean cancel leaves no recovery marker");
+    }
+
+    // Capacity estimates: an MP3 goes as it is; anything else is 320 kbps.
+    check(SyncEngine::estimateMusicBytes(240000, 5000000, "/m/a.MP3") == 5000000 + 65536,
+          "an MP3 counts its own size plus tag room");
+    check(SyncEngine::estimateMusicBytes(240000, 30000000, "/m/a.flac") == 240LL * 40000 + 65536,
+          "a FLAC counts as its 320 kbps transcode");
+    check(SyncEngine::estimateMusicBytes(0, 0, "/m/a.m4a") == 10LL * 1000 * 1000, "nothing known: 10 MB");
+    {
+        QFile::remove(store);
+        auto device = DeviceSpokenTestAccess::create();
+        SyncEngine engine;
+        engine.clearQueue();
+        engine.attachDevice(device.get(), device->worker());
+        const QString path = root + "/estimate.mp3";
+        QFile f(path); if (!f.open(QIODevice::WriteOnly)) return 2; f.write(QByteArray(3 * 1000 * 1000, 'x')); f.close();
+        engine.addTracks({QVariantMap{{"filepath", path}, {"title", "Estimate"}, {"artist", "A"}, {"album", "B"},
+                                      {"durationMs", 240000}}});
+        check(engine.queue()->pendingEstimatedBytes() == 3 * 1000 * 1000 + 65536,
+              "queued MP3s are estimated from the file, not 320 kbps (the library rows carry no size)");
+    }
+
+    // Temporaries: the entry on its way is removed at every end; a killed
+    // run's retag/transcode files go at the next start, nobody else's.
+    {
+        SyncEngine engine;
+        const QString temp = root + "/zuuned_retag_on-the-way_1_1.mp3";
+        QFile f(temp); if (!f.open(QIODevice::WriteOnly)) return 2; f.write("x"); f.close();
+        SyncIdentityTestAccess::tempOnTheWay(engine, temp);
+        SyncIdentityTestAccess::finish(engine, false);
+        check(!QFile::exists(temp), "a stopped sync removes the temp of the entry it was sending");
+    }
+    {
+        const QString dir = root + "/tmp";
+        QDir().mkpath(dir);
+        int dead = 4194303;
+        while (dead > 1000 && (::kill(dead, 0) == 0 || errno != ESRCH)) --dead;
+        const auto make = [&](const QString &name) {
+            QFile f(dir + "/" + name); if (f.open(QIODevice::WriteOnly)) f.write("x"); return dir + "/" + name; };
+        const auto gone = make(QStringLiteral("zuuned_audio_Song_with_9_digits_%1_3.mp3").arg(dead));
+        const auto goneRetag = make(QStringLiteral("zuuned_retag_Other_%1_1.mp3").arg(dead));
+        const auto mine = make(QStringLiteral("zuuned_retag_Mine_%1_2.mp3").arg(::getpid()));
+        const auto video = make(QStringLiteral("zuuned_vid_Show_%1_1.mp4").arg(dead));
+        const auto other = make(QStringLiteral("unrelated_%1_1.mp3").arg(dead));
+        QFile::link(gone + ".target", dir + QStringLiteral("/zuuned_audio_link_%1_4.mp3").arg(dead));
+        check(SyncEngine::sweepStaleTemps(dir) == 2 && !QFile::exists(gone) && !QFile::exists(goneRetag)
+              && QFile::exists(mine) && QFile::exists(video) && QFile::exists(other)
+              && QFileInfo(dir + QStringLiteral("/zuuned_audio_link_%1_4.mp3").arg(dead)).isSymLink(),
+              "the startup sweep removes only audio/retag temps of processes that are gone");
     }
     printf("Music sync identity: %d checks, %d failures; no USB constructed\n", checks, failed);
     return failed ? 1 : 0;

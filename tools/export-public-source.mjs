@@ -37,7 +37,10 @@ function list(dir){return execFileSync('git',['-C',dir,'ls-files','-z','--cached
 function rejected(name) {
     return name==='.gitmodules' || name==='libzune' || name==='libzune/src/mtpz_keys.h'
         || name.startsWith('libzune/vendor/') || name.split('/').some(p=>p==='.git' || p==='.mtpz-data' || p==='mtpz-data' || p==='node_modules' || p==='.env' || p.startsWith('.env.'))
-        || /\.(?:AppImage|a|o|so(?:\.\d+)*|dylib|dll|exe|bin|pcapng?|zip|tar(?:\.gz|\.xz)?|tgz|log|db|sqlite3?|patch|pem|key|p12|pfx|crt|cer)$/i.test(name);
+        || /\.(?:AppImage|a|o|so(?:\.\d+)*|dylib|dll|exe|bin|pcapng?|zip|tar(?:\.gz|\.xz)?|tgz|log|db|sqlite3?|patch|pem|key|p12|pfx|crt|cer)$/i.test(name)
+        // Session handoff notes name local paths, private evidence and the
+        // maintainer's own device content: they stay private.
+        || /^(?:libzune\/)?docs\/[^/]*_HANDOFF_[^/]*\.md$/.test(name);
 }
 const files=[...new Set([...list(root),...list(path.join(root,'libzune')).map(p=>'libzune/'+p)])].sort();
 const staged=[];
@@ -74,5 +77,6 @@ if(fs.existsSync(readme)) {
 }
 fs.writeFileSync(path.join(destination,'PUBLIC_SOURCE.md'),`# Public source snapshot\n\nThis snapshot contains application and libzune source, without private Git history.\nlibzune is included as ordinary source, not a private Gitea submodule.\n\nMTPZ certificate/key material is deliberately absent. This source builds without\nembedded credentials. Zune authentication requires separately supplied local\ncredentials in ~/.mtpz-data. Local library and playback do not require them.\nSee [Building with Zune authentication](docs/BUILD_WITH_MTPZ.md) for obtaining\nthe external data file and creating a local embedded-data header. No credential\nvalues are included in this source snapshot.\n\nBundled TMDB/Fanart API defaults are retained as requested. The existing\ntmdbApiKey and fanarttvApiKey settings still allow overrides.\n\nExisting AppImages built with embedded credentials still contain those credentials.\nThis snapshot is not represented as the exact source for those older binaries.\nRetain all original and third-party license notices. This export is a technical\nseparation, not a conclusion about third-party redistribution rights.\n\nBuild on Linux using the dependencies in README.md:\n\n    cmake -B build -G Ninja\n    cmake --build build\n\n`);
 if(withoutVisualizer) fs.appendFileSync(path.join(destination,'PUBLIC_SOURCE.md'), 'The private visualizer is excluded from this public source and its build dependencies.\nPlayback, the Now Playing island and video controls remain available.\nSee PUBLIC_EXPORT.json for omitted files and transformed integration points.\n');
+if(excluded.some(name=>/_HANDOFF_/.test(name))) fs.appendFileSync(path.join(destination,'PUBLIC_SOURCE.md'), 'Private session handoff notes (docs/*_HANDOFF_*.md) are omitted; links to them do not resolve in this copy.\n');
 fs.writeFileSync(path.join(destination,'PUBLIC_EXPORT.json'),JSON.stringify({format:2,visualizerExcluded:withoutVisualizer,transformed,historyIncluded:false,privateCredentialsIncluded:false,bundledApiDefaultsIncluded:true,files:staged.length,excluded},null,2)+'\n');
 console.log('Public source staged: '+destination+' ('+staged.length+' files; '+excluded.length+' excluded).');

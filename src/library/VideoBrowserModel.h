@@ -84,6 +84,11 @@ public:
     // shared with SyncEngine's sync-start re-dedup (B3) so the two
     // can never drift.
     static QSet<QString> deviceVideoKeys(const QVariantList &videosList);
+    // Every movie is on the Movies shelf from the moment it is scanned:
+    // under its cleaned file name until its TMDB lookup finishes, and
+    // still there if the lookup finds nothing (Needs Match lists it too).
+    // TV episodes and videos filed as music videos or other are not.
+    static bool onMovieShelf(const LibVideo &v);
 
     Q_INVOKABLE QVariantMap movieDetail(double id) const;      // row + versions
     Q_INVOKABLE QVariantMap seriesDetail(const QString &key) const;

@@ -21,7 +21,9 @@ include [`zune.h`](include/zune.h) and link the static or shared library.
 | Audiobook parts | `zune_get_audiobook_parts`, `zune_find_audiobook_part`, `zune_smuggle_audiobook_part` |
 | Podcast listening state / source identity | `zune_get_podcast_states`, `zune_get_podcast_episode_sources` |
 | Set album artwork | `zune_brand` |
-| Update objects | `zune_rewire_album`, `zune_rewire_playlist` |
+| Update objects | `zune_rewire_album`, `zune_rewire_playlist`, `zune_rewire_track` |
+| Songs without an album (repair) | `zune_get_orphan_tracks` |
+| Zune HD artist pictures | `zune_hd_art_serve`, `zune_hd_art_serve_with`, `zune_hd_art_ensure_artist` (all in the [HD artist-content C API](docs/HD_ARTWORK_API.md)) |
 | Delete media | `zune_purge_track`, `zune_purge_video`, `zune_purge_photo` |
 | Read the device database | `zune_infiltrate` |
 | Diagnose / recover | `zune_autopsy`, `zune_autopsy_name`, `zune_unjam` |
@@ -222,6 +224,8 @@ Your device. Your music. Your rules.
 The native [HD artist-content C API](docs/HD_ARTWORK_API.md) serves Now Playing
 backgrounds, a separate thumbnail, an ordered gallery and biography over USB.
 No hosted server or Wi-Fi is required. The public-only `hd_artwork` example and
-`zunetool hd-art-publish` expose validation and explicit serving. Existing-artist
+`zunetool hd-art-publish` expose validation and explicit serving.
+`zune_hd_art_serve_with` also answers other artists' catalogs in the same
+session, and both serve calls retry a busy stream open. Existing-artist
 cache refresh is not guaranteed; software tests and research hardware evidence
 are documented separately. JPEG validation adds a libavcodec link dependency.

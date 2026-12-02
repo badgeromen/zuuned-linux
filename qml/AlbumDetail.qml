@@ -52,6 +52,7 @@ Item {
                  trackNumber: t.trackNumber || 0,
                  discNumber: t.discNumber || 0, year: t.year || 0,
                  durationMs: t.durationMs || 0,
+                 filesize: t.filesize || 0,   // the library's size: no stat when queued
                  libraryId: t.libraryId !== undefined ? t.libraryId : -1 }
     }
     function syncTracks() {
@@ -78,12 +79,11 @@ Item {
     // Rim accent — sampled from the album cover (review call). The
     // void read keeps this reactive as art caches fill in.
     readonly property color rimAccent: {
-        void LibraryService.artPaths
+        void LibraryService.artRevision
         void DeviceService.artPaths
         let u = ""
         if (page.localArt) {
-            u = LibraryService.artPaths[LibraryService.artKey(
-                    page.primaryAlbumArtist, page.albumName)] ?? ""
+            u = LibraryService.albumArtUrl(page.primaryAlbumArtist, page.albumName)
         } else if (page.tracks.length > 0) {
             u = DeviceService.artPaths[String(page.tracks[0].itemId)] ?? ""
         }

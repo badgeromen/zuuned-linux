@@ -33,6 +33,7 @@ struct TrackProbeState {
     qint64 mtimeNs = 0;
     qint64 ctimeNs = 0;
     int version = 0;
+    qint64 mtime = 0;   // seconds; the only stamp rows older than probe fingerprints have
 };
 
 // LibraryVideo.swift — one video file row. season 0 = unknown/special,
@@ -76,6 +77,8 @@ struct LibVideo {
     qint64 lastLookupAt = 0;
     qint64 probedAt = 0;
 
+    bool operator==(const LibVideo &) const = default;
+
     bool isTV() const {
         return category == QLatin1String("tv")
             || (episode > 0 && !series.isEmpty());
@@ -85,6 +88,29 @@ struct LibVideo {
             || (!isTV() && category != QLatin1String("music_video"));
     }
 };
+
+// True when two snapshots of the video rows differ at most in TMDB lookup
+// bookkeeping (attempt count, time of the last attempt), which only the
+// lookup rounds read. A round that found nothing changes only those, so
+// LibraryService does not republish the list for it. `fresh` is restored
+// before returning; rows are compared in order.
+inline bool sameButLookupBookkeeping(const QVector<LibVideo> &old, QVector<LibVideo> &fresh) {
+    if (old.size() != fresh.size())
+        return false;
+    for (qsizetype i = 0; i < fresh.size(); ++i) {
+        LibVideo &row = fresh[i];
+        const int attempts = row.lookupAttempts;
+        const qint64 lastAt = row.lastLookupAt;
+        row.lookupAttempts = old[i].lookupAttempts;
+        row.lastLookupAt = old[i].lastLookupAt;
+        const bool same = old[i] == row;
+        row.lookupAttempts = attempts;
+        row.lastLookupAt = lastAt;
+        if (!same)
+            return false;
+    }
+    return true;
+}
 
 struct LibPhoto {
     qint64 id = -1;

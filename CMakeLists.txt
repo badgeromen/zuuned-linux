@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(zuuned VERSION 0.2.1 LANGUAGES C CXX)
+project(zuuned VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -47,6 +47,8 @@ qt_add_executable(zuuned
     src/artwork/ArtworkPipeline.h
     src/artwork/HdArtistArtStore.cpp
     src/artwork/HdArtistArtStore.h
+    src/artwork/HdArtistArtDiscovery.cpp
+    src/artwork/HdArtistArtDiscovery.h
     src/DeviceService.cpp
     src/DeviceService.h
     src/VideoTitleRepair.cpp
@@ -54,6 +56,7 @@ qt_add_executable(zuuned
     src/library/VideoIdentity.h
     src/DeviceWorker.cpp
     src/DeviceWorkerHdArtwork.cpp
+    src/DeviceWorkerHdRepair.cpp
     src/DeviceWorker.h
     src/GrungeMaskProvider.cpp
     src/GrungeMaskProvider.h
@@ -82,6 +85,8 @@ qt_add_executable(zuuned
     src/library/VideoNaming.h
     src/library/TmdbClient.cpp
     src/library/TmdbClient.h
+    src/library/EpisodeGroups.cpp
+    src/library/EpisodeGroups.h
     src/library/VideoMatcher.cpp
     src/library/VideoMatcher.h
     src/library/VideoBrowserModel.cpp
@@ -89,6 +94,10 @@ qt_add_executable(zuuned
     src/library/FrameThumbnailService.cpp
     src/library/FrameThumbnailService.h
     src/library/LocalTrackModel.cpp
+    src/library/SongListModel.cpp
+    src/library/SongListModel.h
+    src/library/MusicOrder.h
+    src/library/MusicSnapshot.h
     src/library/LocalTrackModel.h
     src/library/OnlineAlbumArtService.cpp
     src/library/OnlineAlbumArtService.h
@@ -98,13 +107,36 @@ qt_add_executable(zuuned
     src/library/MusicIdentityClient.cpp
     src/library/MusicIdentityClient.h
     src/library/AlbumArtService.h
+    src/sync/AlbumRepairJournal.cpp
+    src/sync/AlbumRepairJournal.h
     src/sync/DeviceCover.cpp
     src/sync/DeviceCover.h
+    src/sync/QueueDisplayModel.cpp
+    src/sync/QueueDisplayModel.h
+    src/sync/SleepInhibitor.cpp
+    src/sync/SleepInhibitor.h
     src/sync/SyncEngine.cpp
+    src/sync/SyncEngineHdRepair.cpp
     src/sync/SyncEngine.h
     src/sync/SyncQueueModel.cpp
     src/sync/SyncQueueModel.h
+    src/update/UpdateLogic.cpp
+    src/update/UpdateLogic.h
+    src/update/UpdateRelaunch.cpp
+    src/update/UpdateRelaunch.h
+    src/update/UpdateService.cpp
+    src/update/UpdateService.h
 )
+
+# Self-update (docs/AUTO_UPDATE.md). Only official release builds name a
+# feed; every other build (source, private, distribution packages) never
+# checks. ZUUNED_UPDATE_KEY overrides the official signing key for tests.
+set(ZUUNED_UPDATE_FEED "" CACHE STRING
+    "Release feed for self-update, e.g. github:owner/repo; empty disables it")
+set(ZUUNED_UPDATE_KEY "" CACHE STRING
+    "Ed25519 public key (64 hex) for update manifests; empty = official key")
+set_source_files_properties(src/update/UpdateService.cpp PROPERTIES COMPILE_DEFINITIONS
+    "ZUUNED_UPDATE_FEED=\"${ZUUNED_UPDATE_FEED}\";ZUUNED_UPDATE_KEY=\"${ZUUNED_UPDATE_KEY}\";ZUUNED_PROJECT_VERSION=\"${PROJECT_VERSION}\"")
 
 # The installer and manual command read these exact packaged bytes.
 qt_add_resources(zuuned "zuuned_packaging"
@@ -175,6 +207,7 @@ qt_add_qml_module(zuuned
         qml/SidebarView.qml
         qml/PivotBar.qml
         qml/DevicePanel.qml
+        qml/ArtworkSyncStatus.qml
         qml/QueueEntryView.qml
         qml/VideoTitleRepairSheet.qml
         qml/MusicPage.qml
@@ -199,6 +232,9 @@ qt_add_qml_module(zuuned
         qml/SettingsPage.qml
         qml/DiagnosticsSettings.qml
         qml/ToastHost.qml
+        qml/UpdateConsentCard.qml
+        qml/UpdateSettings.qml
+        qml/UpdateSheet.qml
         qml/CurvedText.qml
         qml/SpinningDiscView.qml
         qml/VinylRecordView.qml
@@ -218,6 +254,8 @@ qt_add_qml_module(zuuned
         qml/DeviceVideosPage.qml
         qml/CapacityRejectSheet.qml
         qml/RenameSheet.qml
+        qml/QuitGuardSheet.qml
+        qml/HdArtistRepairSheet.qml
         qml/VideoPlayerView.qml
         qml/OrbitalControls.qml
         qml/LibraryPhotosView.qml
@@ -286,7 +324,7 @@ add_custom_target(zuuned_build_info
 add_dependencies(zuuned zuuned_build_info)
 target_include_directories(zuuned PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
-target_include_directories(zuuned PRIVATE src src/artwork src/diagnostics src/library src/sync ${LIBZUNE_DIR}/include ${LIBUSB_INCLUDE_DIRS})
+target_include_directories(zuuned PRIVATE src src/artwork src/diagnostics src/library src/sync src/update ${LIBZUNE_DIR}/include ${LIBUSB_INCLUDE_DIRS})
 target_link_libraries(zuuned PRIVATE
     Qt6::Quick Qt6::Gui Qt6::Concurrent Qt6::Network
     ${LIBZUNE_A}
@@ -337,6 +375,7 @@ qt_add_executable(librarytool
     src/library/LibraryScanner.cpp
     src/library/VideoNaming.cpp
     src/library/TmdbClient.cpp
+    src/library/EpisodeGroups.cpp
     src/library/VideoMatcher.cpp
     src/library/VideoMatcher.h
 )

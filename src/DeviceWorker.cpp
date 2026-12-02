@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QMap>
 #include <QPair>
+#include <QRegularExpression>
 #include <QSet>
 #include <QThread>
 
@@ -481,6 +482,23 @@ void DeviceWorker::doBreach() {
             }
             zune_free_albums(objs, albumObjCount);
         }
+        // Only when the lenient list leaves songs unmapped: confirm with the
+        // strict check a sync would repair from.
+        int unmapped = 0;
+        for (const TrackRow &t : std::as_const(r.tracks))
+            unmapped += !r.trackToAlbumArt.contains(t.itemId);
+        if (unmapped) {
+            ZuneTrack *orphans = nullptr;
+            int orphanCount = 0;
+            if (zune_get_orphan_tracks(dev, &orphans, &orphanCount) == ZUNE_OK) {
+                for (int i = 0; i < orphanCount; i++)
+                    r.albumRepairSongs.append(QVariantMap{{"itemId", orphans[i].item_id},
+                        {"title", QString::fromUtf8(orphans[i].title)}});
+                zune_free_tracks(orphans, orphanCount);
+            }
+            fprintf(stderr, "[worker] album check: %d song%s outside readable albums, %d without a real album\n",
+                    unmapped, unmapped == 1 ? "" : "s", int(r.albumRepairSongs.size()));
+        }
     } else {
         // An unreadable library is not an empty device: every queued item
         // would look absent and be sent again. Keep the reason; sync refuses.
@@ -618,7 +636,8 @@ void DeviceWorker::doSendTrack(const QString &entryId, const QString &filepath,
                                const QString &album, const QString &genre,
                                int trackNumber, int durationMs) {
     if (!m_dev) {
-        emit sendDone(entryId, false, 0, QStringLiteral("NotConnected"));
+        emit sendDone(entryId, false, 0, QStringLiteral("NotConnected"),
+                      QStringLiteral("The Zune is not connected."), SendNoDevice);
         return;
     }
 
@@ -638,11 +657,24 @@ void DeviceWorker::doSendTrack(const QString &entryId, const QString &filepath,
         uint32_t(std::max(0, durationMs)),
         sendProgressThunk, &ctx, &itemId);
 
-    const QString autopsy =
-        QString::fromUtf8(zune_autopsy_name(zune_autopsy(m_dev)));
+    // Read the error right after the call: it says what the Zune was left with.
+    const char *why = rc == 0 ? nullptr : zune_get_error();
+    const QString error = QString::fromUtf8(why ? why : "");
+    const uint16_t code = zune_autopsy(m_dev);
+    const QString autopsy = QString::fromUtf8(zune_autopsy_name(code));
 
     if (rc != 0) {
-        emit sendDone(entryId, false, itemId, autopsy);
+        const int outcome = classifyFailedSend(error, code, zune_is_aborted(m_dev));
+        // A partial object libzune could not remove: its handle is in the
+        // error, and recovery can then check that exact object.
+        if (itemId == 0 && outcome == SendUncertain) {
+            static const QRegularExpression leftover(QStringLiteral("new object (\\d+) could not be removed"));
+            const auto match = leftover.match(error);
+            if (match.hasMatch()) itemId = match.captured(1).toUInt();
+        }
+        fprintf(stderr, "[worker] track send failed (%s, outcome %d): %s\n",
+                qPrintable(autopsy), outcome, qPrintable(error));
+        emit sendDone(entryId, false, itemId, autopsy, error, outcome);
         return;
     }
 
@@ -654,7 +686,7 @@ void DeviceWorker::doSendTrack(const QString &entryId, const QString &filepath,
                 qPrintable(title), itemId);
     }
 
-    emit sendDone(entryId, true, itemId, autopsy);
+    emit sendDone(entryId, true, itemId, autopsy, QString(), SendSent);
 }
 
 void DeviceWorker::doSendVideo(const QString &entryId, const QString &filepath,
@@ -840,9 +872,10 @@ void DeviceWorker::doSyncNotify(const QString &name, int itemIndex,
         return;
     // Wire semantics (capture-bulkreading.pcapng): op_kind 0 = writing
     // TO the device (what the display reacts to), progress fields are
-    // whole-batch PERCENTAGES, item index is 1-based. itemIndex ==
+    // whole-batch PERCENTAGES, API item index is 1-based. libzune converts
+    // HD wire indices to zero-based; Classic behavior is preserved. itemIndex ==
     // totalItems is the terminal "sync complete" notify (100/100);
-    // the wire index clamps to the batch size.
+    // the API index clamps to the batch size.
     const int total = qMax(1, totalItems);
     const quint32 before = quint32(qMin(100, itemIndex * 100 / total));
     const quint32 after = quint32(qMin(100, (itemIndex + 1) * 100 / total));
@@ -851,116 +884,214 @@ void DeviceWorker::doSyncNotify(const QString &name, int itemIndex,
                      before, after);
 }
 
+void DeviceWorker::doFindOrphanTracks(const QString &token, const QString &serial,
+                                      quint64 generation) {
+    if (!m_dev || zune_is_aborted(m_dev) || generation != m_spokenGeneration.load()
+        || serial != QString::fromUtf8(zune_get_serial(m_dev))) {
+        emit orphanTracksFound(token, serial, generation, {},
+                               QStringLiteral("The Zune changed before its albums could be checked."));
+        return;
+    }
+    ZuneTrack *tracks = nullptr;
+    int count = 0;
+    if (zune_get_orphan_tracks(m_dev, &tracks, &count) != ZUNE_OK) {
+        const char *why = zune_get_error();
+        const QString error = why && *why ? QString::fromUtf8(why)
+                                          : QStringLiteral("Could not check the Zune's albums.");
+        fprintf(stderr, "[sync] album check skipped: %s\n", qPrintable(error));
+        emit orphanTracksFound(token, serial, generation, {}, error);
+        return;
+    }
+    QVariantList rows;
+    for (int i = 0; i < count; ++i)
+        rows.append(QVariantMap{{"itemId", tracks[i].item_id},
+            {"title", QString::fromUtf8(tracks[i].title)},
+            {"artist", QString::fromUtf8(tracks[i].artist)},
+            {"album", QString::fromUtf8(tracks[i].album)},
+            {"genre", QString::fromUtf8(tracks[i].genre)},
+            {"trackNumber", tracks[i].tracknumber},
+            {"durationMs", tracks[i].duration_ms}});
+    zune_free_tracks(tracks, count);
+    fprintf(stderr, "[sync] album check: %d song%s on the Zune without an album\n",
+            count, count == 1 ? "" : "s");
+    emit orphanTracksFound(token, serial, generation, rows, {});
+}
+
+void DeviceWorker::forgeStep(ForgeRun &run, int units) {
+    run.done = qMin(run.units, run.done + units);
+    emit forgeProgress(run.done, run.units);
+}
+
+// The Zune's albums, keyed by artist and title. Strict read only: the
+// lenient list reports an album
+// whose track references could not be read as empty, and merging into it
+// would rewire the album with only the new tracks. Without a complete list
+// no album object is created or changed in this run.
+bool DeviceWorker::readAlbumIndex(ForgeRun &run) {
+    if (run.read) return !run.unreadable;
+    run.read = true;
+    int n = 0;
+    ZuneAlbumObject *objs = nullptr;
+    if (zune_get_albums_checked(m_dev, &objs, &n) != 0) {
+        const char *why = zune_get_error();
+        fprintf(stderr, "[worker] album list unreadable (%s); album objects skipped\n",
+                why && *why ? why : zune_autopsy_name(zune_autopsy(m_dev)));
+        run.unreadable = true;
+        return false;
+    }
+    for (int i = 0; objs && i < n; i++) {
+        ForgeRun::Album album;
+        album.id = objs[i].album_id;
+        album.name = QString::fromUtf8(objs[i].name ? objs[i].name : "");
+        album.artist = QString::fromUtf8(objs[i].artist ? objs[i].artist : "");
+        for (uint32_t t = 0; t < objs[i].track_count; t++)
+            album.trackIds.append(objs[i].track_ids[t]);
+        run.albums.append(album);
+        run.byKey.insert((album.artist + QLatin1Char('\t') + album.name).toLower(), int(run.albums.size()) - 1);
+    }
+    if (objs) zune_free_albums(objs, n);
+    fprintf(stderr, "[worker] album list read once for this album step: %d album(s)\n", n);
+    return true;
+}
+
 QPair<int, int> DeviceWorker::forgeAlbumsCore(const QVariantList &buckets,
-                                           const QHash<QString, quint32> &artistOverrides) {
+                                           const QHash<QString, quint32> &artistOverrides,
+                                           ForgeRun *shared) {
     if (!m_dev || buckets.isEmpty()) {
         return {0, m_dev ? 0 : int(buckets.size())};
     }
+    // Callers without a run of their own get one for this batch.
+    ForgeRun local;
+    ForgeRun &run = shared ? *shared : local;
+    if (!shared) {
+        QSet<QString> artists;
+        for (const QVariant &v : buckets) artists.insert(v.toMap().value("albumartist").toString().toLower());
+        run.units = int(buckets.size() + artists.size());
+    }
+    const int total = buckets.size();
+    if (zune_is_aborted(m_dev)) return {0, total};
 
     int okCount = 0, failCount = 0;
+
+    if (!readAlbumIndex(run)) {
+        forgeStep(run, total);
+        return {0, total};
+    }
 
     // (a) libzune reuses existing device artists; this map additionally
     // coalesces repeated album owners within the current batch.
     QHash<QString, quint32> artistHandles = artistOverrides; // lower(name) → handle
+    bool forgedArtist = false;
     for (const QVariant &v : buckets) {
         const QString aa = v.toMap().value("albumartist").toString();
         const QString key = aa.toLower();
         if (aa.isEmpty() || artistHandles.contains(key))
             continue;
+        if (zune_is_aborted(m_dev)) break;
         const uint32_t h = zune_forge_artist(m_dev, aa.toUtf8().constData());
+        forgedArtist = true;
         artistHandles.insert(key, h); // 0 = failed; links skipped below
         if (h == 0)
             fprintf(stderr, "[worker] forge_artist returned 0 for %s "
                     "(unsupported, unreadable inventory or creation failure; "
                     "album artist metadata is retained)\n", qPrintable(aa));
-    }
-    QThread::msleep(500); // firmware breathing room after artist forging
-
-    // (b) Existing device albums for merge, keyed lower(artist\tname)
-    // PLUS a name-only index: albums synced by older clients carry
-    // unpredictable Artist strings (pre-albumartist-fix era), and the
-    // device identifies albums by NAME anyway — creating a same-named
-    // album fails 0x2002. Hardware-observed on the first sync gate.
-    struct Existing { quint32 id; QVector<quint32> trackIds; };
-    QHash<QString, Existing> existing;
-    QHash<QString, Existing> existingByName;
-    {
-        int n = 0;
-        ZuneAlbumObject *objs = nullptr;
-        // Strict read only: the lenient list reports an album whose track
-        // references could not be read as empty, and merging into it would
-        // rewire the album with only the new tracks. Without a complete list
-        // no album object is created or changed this sync.
-        if (zune_get_albums_checked(m_dev, &objs, &n) != 0) {
-            const char *why = zune_get_error();
-            fprintf(stderr, "[worker] album list unreadable (%s); album objects skipped\n",
-                    why && *why ? why : zune_autopsy_name(zune_autopsy(m_dev)));
-            return {0, int(buckets.size())};
-        }
-        if (objs) {
-            for (int i = 0; i < n; i++) {
-                const QString name =
-                    QString::fromUtf8(objs[i].name ? objs[i].name : "");
-                const QString key =
-                    (QString::fromUtf8(objs[i].artist ? objs[i].artist : "")
-                     + QLatin1Char('\t') + name).toLower();
-                Existing e{objs[i].album_id, {}};
-                for (uint32_t t = 0; t < objs[i].track_count; t++)
-                    e.trackIds.append(objs[i].track_ids[t]);
-                existing.insert(key, e);
-                if (!existingByName.contains(name.toLower()))
-                    existingByName.insert(name.toLower(), e);
-            }
-            zune_free_albums(objs, n);
+        if (!run.artistsCounted.contains(key)) {
+            run.artistsCounted.insert(key);
+            forgeStep(run, 1);
         }
     }
+    // Firmware breathing room after artist forging (an HD artist given to
+    // this call may just have been created in its picture session).
+    if (forgedArtist || !artistOverrides.isEmpty())
+        QThread::msleep(500);
 
     // (c) Per bucket: merge-or-create, link, brand
-    const int total = buckets.size();
     for (int b = 0; b < total; b++) {
         if (zune_is_aborted(m_dev)) {
             failCount += total - b;
+            forgeStep(run, total - b);
             break;
         }
-        emit forgeProgress(b + 1, total);
 
         const QVariantMap bucket = buckets[b].toMap();
         const QString albumartist = bucket.value("albumartist").toString();
         const QString album = bucket.value("album").toString();
         const QString genre = bucket.value("genre").toString();
         const QString artPath = bucket.value("artJpegPath").toString();
+        // Artists whose albums were all organized count once, here.
+        const QString artistKey = albumartist.toLower();
+        int stepUnits = 1;
+        if (!run.artistsCounted.contains(artistKey)) {
+            run.artistsCounted.insert(artistKey);
+            ++stepUnits;
+        }
 
         QVector<quint32> trackIds;
         for (const QVariant &t : bucket.value("trackIds").toList())
             trackIds.append(t.toUInt());
         if (album.isEmpty() || trackIds.isEmpty()) {
             failCount++;
+            forgeStep(run, stepUnits);
             continue;
         }
 
         quint32 albumId = 0;
         const QString mergeKey =
             (albumartist + QLatin1Char('\t') + album).toLower();
-        const Existing *match = nullptr;
-        if (existing.contains(mergeKey))
-            match = &existing[mergeKey];
-        else if (existingByName.contains(album.toLower())) {
-            match = &existingByName[album.toLower()];
-            fprintf(stderr, "[worker] album '%s' matched by NAME only "
-                    "(device artist string differs) — merging\n",
-                    qPrintable(album));
+        // An album matches by artist and title only (an album made earlier in
+        // this run is in byKey too), and another artist's album is never
+        // rewired. Every model keeps several albums with one title by
+        // different artists: the HD (hardware, 2026-11-14) and the Zune 30
+        // (2026-12-01: five through a re-index; all 83 albums other clients
+        // had synced carried their songs' album artist). Until December 1 a
+        // Classic also matched by title alone, which put a new artist's
+        // "Greatest Hits" into another artist's album and relabeled it. That
+        // fallback dated from the first Zune 30 sync (August 27), whose
+        // album create failed 0x2002 because of the zero-byte object bug
+        // fixed the next day, not because of the name.
+        int match = run.byKey.value(mergeKey, -1);
+        bool liveRefsFailed = false;
+        if (match >= 0) {
+            ForgeRun::Album &existing = run.albums[match];
+            // The run's album list is read once; an HD picture session in
+            // between may have changed this album. The rewire replaces its
+            // references outright, so start from what the Zune holds now
+            // (one read), and leave the album alone if that read fails.
+            uint32_t *live = nullptr;
+            int liveCount = 0;
+            if (zune_get_item_refs(m_dev, existing.id, &live, &liveCount) == 0 && liveCount >= 0) {
+                existing.trackIds.clear();
+                for (int i = 0; i < liveCount; i++) existing.trackIds.append(live[i]);
+            } else {
+                liveRefsFailed = true;
+                match = -1;
+            }
+            free(live);
         }
-        if (match) {
+        if (liveRefsFailed) {
+            fprintf(stderr, "[worker] album '%s': its songs could not be read; left unchanged\n",
+                    qPrintable(album));
+        } else if (match >= 0) {
             // Merge: existing ids + new ones, deduped, order preserved
-            QVector<quint32> merged = match->trackIds;
+            ForgeRun::Album &existing = run.albums[match];
+            QVector<quint32> merged = existing.trackIds;
             for (quint32 id : std::as_const(trackIds))
                 if (!merged.contains(id))
                     merged.append(id);
             std::vector<uint32_t> ids(merged.begin(), merged.end());
-            if (zune_rewire_album(m_dev, match->id, album.toUtf8().constData(),
+            if (zune_rewire_album(m_dev, existing.id, album.toUtf8().constData(),
                                   albumartist.toUtf8().constData(),
                                   ids.data(), int(ids.size())) == 0) {
-                albumId = match->id;
+                albumId = existing.id;
+                // Keep the list as a fresh read would show it.
+                existing.trackIds = merged;
+                const QString oldKey = (existing.artist + QLatin1Char('\t') + existing.name).toLower();
+                if (oldKey != mergeKey) {
+                    if (run.byKey.value(oldKey, -1) == match) run.byKey.remove(oldKey);
+                    existing.artist = albumartist;
+                    existing.name = album;
+                    run.byKey.insert(mergeKey, match);
+                }
             }
         } else {
             std::vector<uint32_t> ids(trackIds.begin(), trackIds.end());
@@ -969,18 +1100,26 @@ QPair<int, int> DeviceWorker::forgeAlbumsCore(const QVariantList &buckets,
                                        genre.isEmpty() ? nullptr
                                                        : genre.toUtf8().constData(),
                                        ids.data(), int(ids.size()));
+            if (albumId != 0) {
+                run.albums.append(ForgeRun::Album{albumId, albumartist, album, trackIds});
+                run.byKey.insert(mergeKey, int(run.albums.size()) - 1);
+            }
         }
 
         if (albumId == 0) {
             // libzune's error says whether a half-created album was removed.
             const char *why = zune_get_error();
+            const uint16_t code = zune_autopsy(m_dev);
             fprintf(stderr, "[worker] forge/rewire album failed: %s (%s)%s%s\n",
-                    qPrintable(album),
-                    zune_autopsy_name(zune_autopsy(m_dev)),
+                    qPrintable(album), zune_autopsy_name(code),
                     why && *why ? ": " : "", why && *why ? why : "");
             failCount++;
-            if (!artistOverrides.isEmpty()) {
+            forgeStep(run, stepUnits);
+            // One album the Zune refused does not stop the others. A dead
+            // connection does: every later album would only time out.
+            if (code == 0 || code == 0x02ff) {
                 failCount += total - b - 1;
+                forgeStep(run, total - b - 1);
                 break;
             }
             QThread::msleep(300);
@@ -1001,13 +1140,26 @@ QPair<int, int> DeviceWorker::forgeAlbumsCore(const QVariantList &buckets,
         // artist link. Ordinary sync retains its historical soft-link behavior.
         if (!artistOverrides.isEmpty() && !linksOk) {
             failCount += total - b;
+            forgeStep(run, total - b);
             break;
         }
 
+        // (e) Songs rebuilt from the repair record get back the genre and
+        // track number the HD's re-index reset. Soft, like ordinary links.
+        for (const QVariant &value : bucket.value(QStringLiteral("trackTags")).toList()) {
+            const QVariantMap tag = value.toMap();
+            const QByteArray tagGenre = tag.value(QStringLiteral("genre")).toString().toUtf8();
+            if (zune_rewire_track(m_dev, tag.value(QStringLiteral("itemId")).toUInt(), tagGenre.constData(),
+                    uint16_t(std::clamp(tag.value(QStringLiteral("trackNumber")).toInt(), 0, 0xFFFF))) != 0)
+                fprintf(stderr, "[worker] could not restore genre/track for %u: %s\n",
+                        tag.value(QStringLiteral("itemId")).toUInt(), zune_get_error());
+        }
+
         // (f) Album art via representative sample
+        bool branded = true;
         if (!artPath.isEmpty()) {
             QFile f(artPath);
-            bool branded = false;
+            branded = false;
             if (f.open(QIODevice::ReadOnly)) {
                 const QByteArray jpeg = f.readAll();
                 if (!jpeg.isEmpty())
@@ -1015,17 +1167,30 @@ QPair<int, int> DeviceWorker::forgeAlbumsCore(const QVariantList &buckets,
                                reinterpret_cast<const uint8_t *>(jpeg.constData()),
                                size_t(jpeg.size())) == 0;
             }
-            if (!artistOverrides.isEmpty() && !branded) {
-                failCount += total - b;
-                break;
-            }
         }
-
-        okCount++;
+        forgeStep(run, stepUnits);
+        // The HD catalog callback counts a missing cover as an incomplete
+        // album; the artist's other albums still get theirs.
+        if (!artistOverrides.isEmpty() && !branded) failCount++;
+        else okCount++;
         QThread::msleep(300); // mac's inter-album breathing room
     }
 
     return {okCount, failCount};
+}
+
+void DeviceWorker::doOpenVault() {
+    if (!m_dev)
+        return;
+    if (zune_open_vault(m_dev) != 0)
+        fprintf(stderr, "[worker] sync session did not open: %s\n", zune_get_error());
+}
+
+void DeviceWorker::doSealVault() {
+    if (!m_dev)
+        return;
+    if (zune_seal_vault(m_dev) != 0)
+        fprintf(stderr, "[worker] sync session did not close: %s\n", zune_get_error());
 }
 
 void DeviceWorker::doFinalize() {

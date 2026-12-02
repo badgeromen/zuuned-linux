@@ -59,5 +59,52 @@ int main(int argc, char **argv) {
     auto cleared=HdArtistArtStore::prepare(temp.path()+"/store",{{"expectedRevision",first.value("revision")} },first,&error);
     CHECK(cleared.isEmpty()); CHECK(error.isEmpty());
     CHECK(!HdArtistArtStore::readSnapshot(first,&error).isEmpty());
+
+    // Picture IDs belong to their slot: the HD caches pictures by ID and asks
+    // again for IDs it knows, so new bytes keep the slot's ID.
+    const auto picture=[&](const QString &name, QColor color, QSize size) {
+        QImage image(size,QImage::Format_RGB32); image.fill(color);
+        const QString path=temp.path()+"/"+name+".png"; return image.save(path) ? path : QString();
+    };
+    const auto red=picture("red",QColor(200,40,40),QSize(800,600)), green=picture("green",QColor(40,200,40),QSize(640,480));
+    const auto blue=picture("blue",QColor(40,40,200),QSize(700,700));
+    CHECK(!red.isEmpty()&&!green.isEmpty()&&!blue.isEmpty());
+    const auto galleryId=[](const QVariantMap &set, int i) { return set.value("gallery").toList().value(i).toMap().value("id").toString(); };
+    const auto thumbId=[](const QVariantMap &set) { return set.value("thumbnail").toMap().value("id").toString(); };
+    auto base=HdArtistArtStore::prepare(temp.path()+"/store",{{"background",red},{"thumbnail",green},{"gallery",QVariantList{red,green}}},{},&error);
+    CHECK(!base.isEmpty()); CHECK(base.value("galleryIds").toStringList()==QStringList({galleryId(base,0),galleryId(base,1)}));
+    auto swapped=HdArtistArtStore::prepare(temp.path()+"/store",{{"expectedRevision",base.value("revision")},{"background",red},
+        {"thumbnail",blue},{"gallery",QVariantList{green,red}}},base,&error);
+    CHECK(!swapped.isEmpty()); CHECK(thumbId(swapped)==thumbId(base));
+    CHECK(galleryId(swapped,0)==galleryId(base,0)); CHECK(galleryId(swapped,1)==galleryId(base,1));
+    CHECK(swapped.value("gallery").toList().first().toMap().value("jpegHash")==base.value("gallery").toList().last().toMap().value("jpegHash"));
+    auto fewer=HdArtistArtStore::prepare(temp.path()+"/store",{{"expectedRevision",swapped.value("revision")},{"background",red},
+        {"gallery",QVariantList{blue}}},swapped,&error);
+    CHECK(!fewer.isEmpty()); CHECK(fewer.value("gallery").toList().size()==1);
+    CHECK(fewer.value("galleryIds").toStringList()==base.value("galleryIds").toStringList());
+    CHECK(!HdArtistArtStore::readSnapshot(fewer,&error).isEmpty());
+    auto more=HdArtistArtStore::prepare(temp.path()+"/store",{{"expectedRevision",fewer.value("revision")},{"background",red},
+        {"gallery",QVariantList{blue,green,red}}},fewer,&error);
+    CHECK(!more.isEmpty()); CHECK(galleryId(more,0)==galleryId(base,0)); CHECK(galleryId(more,1)==galleryId(base,1));
+    CHECK(!galleryId(more,2).isEmpty() && galleryId(more,2)!=galleryId(base,0) && galleryId(more,2)!=galleryId(base,1));
+    CHECK(more.value("galleryIds").toStringList().size()==3);
+    // A first manual set takes the automatic set's catalog and slot IDs.
+    auto manual=HdArtistArtStore::prepare(temp.path()+"/manual",{{"background",green},{"gallery",QVariantList{blue}}},{},&error,more);
+    CHECK(!manual.isEmpty()); CHECK(manual.value("catalogGuid")==more.value("catalogGuid"));
+    CHECK(manual.value("background").toMap().value("id")==more.value("background").toMap().value("id"));
+    CHECK(thumbId(manual)==thumbId(base)); CHECK(galleryId(manual,0)==galleryId(base,0));
+    CHECK(manual.value("galleryIds").toStringList()==more.value("galleryIds").toStringList());
+    // A saved revision being replaced wins over the identity source.
+    auto again=HdArtistArtStore::prepare(temp.path()+"/manual",{{"expectedRevision",manual.value("revision")},{"background",green}},manual,&error,first);
+    CHECK(!again.isEmpty()); CHECK(again.value("catalogGuid")==more.value("catalogGuid"));
+    // A kept ID that collides or is malformed is replaced in place, so later
+    // slots keep theirs and no ID is served twice.
+    auto broken=more; auto thumb=broken.value("thumbnail").toMap(); thumb["id"]=galleryId(base,0); broken["thumbnail"]=thumb;
+    auto slotIds=broken.value("galleryIds").toStringList(); slotIds[1]="not-a-uuid"; broken["galleryIds"]=slotIds;
+    auto repaired=HdArtistArtStore::prepare(temp.path()+"/store",{{"expectedRevision",broken.value("revision")},{"background",red},
+        {"gallery",QVariantList{blue,green,red}}},broken,&error);
+    CHECK(!repaired.isEmpty()); CHECK(thumbId(repaired)==galleryId(base,0));
+    CHECK(galleryId(repaired,0)!=galleryId(base,0)); CHECK(galleryId(repaired,2)==galleryId(more,2));
+    CHECK(galleryId(repaired,1)!="not-a-uuid" && !HdArtistArtStore::readSnapshot(repaired,&error).isEmpty());
     std::cout << checks << " HD artist artwork checks passed\n";
 }

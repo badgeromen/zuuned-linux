@@ -64,6 +64,7 @@ Item {
                  trackNumber: t.trackNumber || 0,
                  discNumber: t.discNumber || 0, year: t.year || 0,
                  durationMs: t.durationMs || 0,
+                 filesize: t.filesize || 0,   // the library's size: no stat when queued
                  libraryId: t.libraryId !== undefined ? t.libraryId : -1 }
     }
 
@@ -78,8 +79,8 @@ Item {
     // one, house purple otherwise. The void read keeps this reactive
     // as photo fetches land.
     readonly property color washAccent: {
-        void LibraryService.artistImages
-        const u = LibraryService.artistImages[page.artistName.toLowerCase()] ?? ""
+        void LibraryService.artistImagesRevision
+        const u = LibraryService.artistImageUrl(page.artistName)
         return u !== "" ? LibraryService.dominantColor(u) : Theme.purple
     }
 
@@ -148,7 +149,7 @@ Item {
                 ArtworkImage {
                     id: artistPhoto
                     anchors.fill: parent
-                    source: LibraryService.artistImages[page.artistName.toLowerCase()] ?? ""
+                    source: (void LibraryService.artistImagesRevision, LibraryService.artistImageUrl(page.artistName))
                     visible: status === Image.Ready
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true

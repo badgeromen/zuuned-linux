@@ -113,7 +113,7 @@ Popup {
         Text {
             Layout.fillWidth: true
             visible: sheet.hdArtworkDelivered > 0
-            text: sheet.hdArtworkDelivered + " HD artist sets received"
+            text: sheet.hdArtworkDelivered + (sheet.hdArtworkDelivered === 1 ? " HD artist set received" : " HD artist sets received")
             wrapMode: Text.Wrap
             font.pixelSize: Theme.spokenBody
             color: Theme.textPrimary

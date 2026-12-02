@@ -92,6 +92,9 @@ static void diagnostic_tests(void){
  fclose(out);
 }
 static int startup_reply(void *context){++*(unsigned*)context;return 0;}
+/* Independently captured compressed PPP IPv4 frame. Stale TCP ACK contents
+ * must never reach an image callback until this connection negotiates anew. */
+static const uint8_t warm_ip_wire[]={0x7e,0x21,0x45,0x00,0x00,0x28,0x03,0x89,0x40,0x00,0x80,0x06,0x07,0x2d,0xc0,0xa8,0x37,0x65,0xc0,0xa8,0x37,0x64,0xc0,0x62,0x00,0x50,0x0e,0xf9,0x8c,0x1e,0x51,0xce,0x1b,0x59,0x50,0x10,0x81,0xd0,0x74,0xf8,0x00,0x00,0x57,0x4f,0x7e};
 static void startup_tests(FILE *out){
  uint8_t stream[256];memcpy(stream,"CLIENTCLIENT",12);
  size_t frame=hd_network_encode(0xc021,hd_network_lcp_request,14,stream+12,sizeof(stream)-12);
@@ -114,29 +117,84 @@ static void startup_tests(FILE *out){
  check(hd_network_startup_feed(&s,&startup,(const uint8_t*)"CLIENT\x7e",7,startup_reply,&replies)!=0&&replies==HD_NETWORK_CLIENT_MAX,
        "CLIENT inside established PPP is rejected, never re-handshaken");
  init(&s,out);memset(&startup,0,sizeof(startup));replies=0;
- check(hd_network_startup_feed(&s,&startup,stream+12,frame,startup_reply,&replies)!=0&&!replies,
-       "PPP before CLIENT is refused");
+ check(!hd_network_startup_feed(&s,&startup,stream+12,frame,startup_reply,&replies)&&!replies&&s.peer_lcp&&!s.local_lcp,
+       "fresh LCP before CLIENT starts strict independent negotiation");
+ init(&s,out);memset(&startup,0,sizeof(startup));replies=0;
  check(!hd_network_startup_feed(&s,&startup,(const uint8_t*)"CLI",3,startup_reply,&replies)&&
        hd_network_startup_feed(&s,&startup,(const uint8_t*)"XNT",3,startup_reply,&replies)!=0&&!replies,
        "malformed partial CLIENT fails without reply");
+ check(hd_network_startup_feed(&s,&startup,stream+12,frame,startup_reply,&replies)!=0,
+       "partial CLIENT cannot switch to warm PPP");
+ for(size_t split=0;split<=sizeof(warm_ip_wire);++split){
+  init(&s,out);memset(&startup,0,sizeof(startup));replies=0;int delivered=0;
+  s.ipv4=callback;s.ipv4_context=&delivered;
+  check(!hd_network_startup_feed(&s,&startup,warm_ip_wire,split,startup_reply,&replies)&&
+        !hd_network_startup_feed(&s,&startup,warm_ip_wire+split,sizeof(warm_ip_wire)-split,startup_reply,&replies)&&
+        !replies&&s.warm_discarded==1&&emissions==1&&emitted_proto==0xc021&&
+        s.host_lcp_sent&&!s.local_lcp&&!s.peer_lcp&&!s.local_ipcp&&!s.peer_ipcp&&!delivered&&!s.ipv4_packets,
+        "every split of captured warm compressed IP requests LCP without delivering IP");
+  negotiate(&s);
+  check(!hd_network_startup_feed(&s,&startup,warm_ip_wire,sizeof(warm_ip_wire),startup_reply,&replies)&&delivered==1&&s.ipv4_packets==1,
+        "warm IP reaches callback only after fresh bidirectional LCP and IPCP");
+ }
+ init(&s,out);memset(&startup,0,sizeof(startup));replies=0;
+ for(unsigned i=0;i<HD_NETWORK_WARM_FRAME_MAX;++i)
+  assert(!hd_network_startup_feed(&s,&startup,warm_ip_wire,sizeof(warm_ip_wire),startup_reply,&replies));
+ check(hd_network_startup_feed(&s,&startup,warm_ip_wire,sizeof(warm_ip_wire),startup_reply,&replies)!=0&&emissions==1,
+       "warm stale packets are bounded and never repeatedly send LCP");
+ uint8_t corrupted[sizeof(warm_ip_wire)];memcpy(corrupted,warm_ip_wire,sizeof(corrupted));corrupted[5]^=1;
+ init(&s,out);memset(&startup,0,sizeof(startup));
+ check(hd_network_startup_feed(&s,&startup,corrupted,sizeof(corrupted),startup_reply,&replies)!=0&&!emissions,
+       "invalid warm FCS never sends negotiation");
+ init(&s,out);memset(&startup,0,sizeof(startup));
+ const uint8_t garbage[]={0x11,0x7e};
+ check(hd_network_startup_feed(&s,&startup,garbage,sizeof(garbage),startup_reply,&replies)!=0&&!emissions,
+       "warm bootstrap does not scan past garbage for a flag");
+ init(&s,out);memset(&startup,0,sizeof(startup));
+ check(!hd_network_startup_feed(&s,&startup,warm_ip_wire,sizeof(warm_ip_wire)-1,startup_reply,&replies)&&!emissions,
+       "incomplete warm frame never sends or delivers before FCS verification");
+ uint8_t wire[256],control[]={1,2,0,4};
+ size_t n=hd_network_encode(0x1235,control,sizeof(control),wire,sizeof(wire));
+ init(&s,out);memset(&startup,0,sizeof(startup));
+ check(hd_network_startup_feed(&s,&startup,wire,n,startup_reply,&replies)!=0&&!emissions,
+       "unknown warm PPP protocol remains rejected");
+ init(&s,out);memset(&startup,0,sizeof(startup));
+ n=hd_network_encode(0x8021,peer_ipcp,sizeof(peer_ipcp),wire,sizeof(wire));
+ check(!hd_network_startup_feed(&s,&startup,wire,n,startup_reply,&replies)&&emissions==1&&!s.peer_ipcp,
+       "stale IPCP cannot establish IP before LCP on reopened stream");
+ uint8_t ack[14];memcpy(ack,hd_network_lcp_request,14);ack[0]=2;ack[1]=9;
+ n=hd_network_encode(0xc021,ack,sizeof(ack),wire,sizeof(wire));
+ check(hd_network_startup_feed(&s,&startup,wire,n,startup_reply,&replies)!=0&&!s.local_lcp,
+       "warm restart still rejects wrong LCP ACK identifier");
 }
 /* Full CLI transport simulation: only tunnel controls/send/poll allowed. */
 static int mode;
+static volatile sig_atomic_t *transport_stop;
 int ptp_transaction(ptp_session_t *session,uint16_t op,uint32_t *params,int count,uint16_t flags,uint8_t *send,uint64_t send_len,uint8_t **data,uint32_t *len,uint16_t *rc,uint32_t *reply,int *reply_count){
  assert(op==0x922b||op==0x9230||op==0x922c||op==0x922d);calls++;*rc=session->last_response=0x2001;*reply_count=0;if(data)*data=NULL;if(len)*len=0;
- if(op==0x922b){assert(flags==PTP_DP_SENDDATA&&count==3&&params[0]==3);*reply_count=3;reply[0]=reply[1]=0;reply[2]=2;if(params[1]==2){assert(!send_len);closes++;}else assert(send_len==260);}
+ if(op==0x922b){assert(flags==PTP_DP_SENDDATA&&count==3&&params[0]==3);*reply_count=3;reply[0]=reply[1]=0;reply[2]=2;if(params[1]==2){assert(!send_len);closes++;
+   if(mode==18){*rc=session->last_response=0x2005;return -1;}
+   if(mode==19)reply[1]=1;}
+  else{assert(send_len==260);if(mode>=17&&mode<=19)reply[1]=0x10000;}}
  else if(op==0x9230){assert(flags==PTP_DP_NODATA&&count==1);if(params[0]==2){ends++;if(mode==3){*rc=session->last_response=PTP_ERROR_IO;return -1;}if(mode==4){*rc=session->last_response=0x2005;return -1;}}}
- else if(op==0x922c){assert(flags==PTP_DP_SENDDATA&&count==2&&params[0]==3&&params[1]==3);if(send_len==12&&!memcmp(send,"CLIENTSERVER",12))++client_replies;*reply_count=4;reply[0]=reply[2]=0;reply[1]=3;reply[3]=send_len;}
+ else if(op==0x922c){assert(flags==PTP_DP_SENDDATA&&count==2&&params[0]==3&&params[1]==3);if(mode==16){*rc=session->last_response=PTP_ERROR_TIMEOUT;return -1;}if(send_len==12&&!memcmp(send,"CLIENTSERVER",12))++client_replies;*reply_count=4;reply[0]=reply[2]=0;reply[1]=3;reply[3]=send_len;}
  else {assert(flags==PTP_DP_GETDATA_OPTIONAL&&count==2&&params[0]==3&&params[1]==3);*reply_count=3;reply[0]=reply[2]=0;reply[1]=3;polls++;
   if(mode==1)return 0;
   if(mode==2){*rc=session->last_response=0;return -1;}
   if(mode==5){*reply_count=1;return 0;}
   if(mode==6){*rc=session->last_response=PTP_ERROR_TIMEOUT;return -1;}
+  if(mode==14&&polls==2){assert(transport_stop);*transport_stop=1;return 0;}
+  if(mode==20&&polls>5)return 0;   /* link up, then quiet */
+  if(mode==21&&polls>1)return 0;   /* CLIENT, then the link never comes up */
   uint8_t p[64],wire[2048];size_t n=0;
   int packet_poll=polls;
   if(mode==9&&polls>2)--packet_poll;
-  if(mode==10&&polls>1)++packet_poll;
-  if(polls==1){memcpy(wire,mode==7?"CLIXNT":"CLIENT",6);n=6;
+  if((mode==10||mode==12||mode==13)&&polls>1)++packet_poll;
+  if((mode>=11&&mode<=16)&&(polls==1||mode==15)){
+   if(mode!=13){memcpy(wire,warm_ip_wire,sizeof(warm_ip_wire));n=sizeof(warm_ip_wire);}
+   if(mode==12||mode==13)n+=hd_network_encode(0xc021,hd_network_lcp_request,14,wire+n,sizeof(wire)-n);
+  }
+  else if(polls==1){memcpy(wire,mode==7?"CLIXNT":"CLIENT",6);n=6;
    if(mode==10)n+=hd_network_encode(0xc021,hd_network_lcp_request,14,wire+6,sizeof(wire)-6);}
   else if(mode==9&&polls==2){memcpy(wire,"CLIENT",6);n=6;}
   else if(mode==8){memcpy(wire,"CLIENT",6);n=6;}
@@ -222,7 +280,44 @@ static void run_transport(FILE *out){
         client_replies==(test_mode==9?2:1)&&polls==(test_mode==9?7:5),
         "observed repeated CLIENT or coalesced CLIENT/PPP completes full transport negotiation");
  }
+ for(int test_mode=11;test_mode<=13;++test_mode){
+  calls=polls=closes=ends=client_replies=0;mode=test_mode;now=0;int delivered=0;
+  check(!hd_network_probe_run(&dev,out,&stop,callback,&delivered,0)&&closes==1&&ends==1&&
+        !client_replies&&polls==(test_mode==11?6:5)&&delivered==1,
+        "warm compressed IP/coalesced LCP or direct LCP establishes fresh PPP before serving");
+ }
+ calls=polls=closes=ends=client_replies=0;mode=14;now=0;transport_stop=&stop;int delivered=0;
+ check(hd_network_probe_run(&dev,out,&stop,callback,&delivered,0)!=0&&polls==2&&!delivered&&closes==1&&ends==1,
+       "cancel during warm negotiation stops promptly and closes healthy stream");
+ stop=0;transport_stop=NULL;
+ calls=polls=closes=ends=client_replies=0;mode=15;now=0;
+ check(hd_network_probe_run(&dev,out,&stop,callback,&delivered,0)!=0&&polls==HD_NETWORK_WARM_FRAME_MAX+1&&!delivered&&closes==1&&ends==1,
+       "peer ignoring warm LCP restart reaches bounded stale cap with no callbacks");
+ calls=polls=closes=ends=client_replies=0;mode=16;now=0;uncertain=0;
+ check(hd_network_probe_run_ex_status(&dev,out,&stop,callback,NULL,&delivered,0,10000,&uncertain)!=0&&
+       uncertain&&polls==1&&!delivered&&!closes&&!ends,
+       "unanswered warm LCP send marks transport uncertain and forbids cleanup writes");
  stop=0;
+ /* Hardware, 2026-10-22: the eleventh loaded open on one connection answered
+  * OK with (0,65536,2). A complete reply keeps framing; only the stream closes. */
+ for(int test_mode=17;test_mode<=19;++test_mode){
+  calls=polls=closes=ends=0;mode=test_mode;now=0;uncertain=99;int clean=99;const char *failure=NULL;char diagnostic[256];
+  FILE *log=tmpfile();assert(log);
+  int rc=hd_network_probe_run_diagnostic(&dev,log,&stop,callback,NULL,&delivered,0,10000,&uncertain,&clean,&failure,diagnostic,sizeof(diagnostic));
+  check(rc!=0&&!polls&&!ends&&closes==1&&failure&&!strcmp(failure,"tunnel-open-unexpected"),
+        "unexpected open reply sends no stream mode or poll and attempts only the stream close");
+  check(strstr(diagnostic,"response=0x2001")&&strstr(diagnostic,"reply=0,65536,2"),
+        "diagnostic keeps the actual open reply parameters");
+  if(test_mode==17)check(!uncertain&&clean,"accepted close after unexpected open keeps the MTP session usable");
+  if(test_mode==18)check(!uncertain&&!clean,"refused close keeps framing but reports an unclean network");
+  if(test_mode==19)check(uncertain&&!clean,"an unexpected close reply too marks the transport uncertain");
+  fflush(log);rewind(log);char report[8192];size_t used=fread(report,1,sizeof(report)-1,log);report[used]=0;
+  check(strstr(report,"status\ttunnel-open-unexpected")!=NULL&&
+        (test_mode!=17||strstr(report,"cleanup\tstream-closed-after-unexpected-open")),
+        "probe log names the unexpected open and its cleanup");
+  fclose(log);
+ }
+ mode=0;
  calls=0;dev.device_family=ZUNE_FAMILY_DRACO;check(hd_network_probe_run(&dev,out,&stop,NULL,NULL,0)!=0&&!calls,"non-HD refused before access");
  dev.device_family=ZUNE_FAMILY_PAVO;dev.mtpz_authenticated=0;check(hd_network_probe_run(&dev,out,&stop,NULL,NULL,0)!=0&&!calls,"unauthenticated refused before access");
  dev.mtpz_authenticated=1;stop=1;check(hd_network_probe_run(&dev,out,&stop,NULL,NULL,0)!=0&&!calls,"cancel before start refuses access");
@@ -258,4 +353,45 @@ static void observed_ack_budget_test(FILE *out){
  }
 }
 
-int main(void){FILE *out=tmpfile();assert(out);state_tests(out);observed_ack_budget_test(out);framing_tests(out);diagnostic_tests();startup_tests(out);run_transport(out);fclose(out);printf("HD network probe: %d checks passed; no USB\n",checks);return 0;}
+/* An artwork session is kept open while the HD keeps requesting: the
+ * callback's hold_until, within three durations (at most 15 minutes), the
+ * outbound budget growing with it. A callback session whose link is not up
+ * after 30 s ends early, in order. */
+static int64_t hold_stop;static unsigned max_limit;
+static int hold_tick(HdNetworkState *network,void *context,int64_t tick_now){
+ (void)context;
+ if(network->send_limit>max_limit)max_limit=network->send_limit;
+ if(tick_now<hold_stop)network->hold_until=tick_now+20000;
+ return 0;
+}
+static void hold_tests(FILE *out){
+ ZuneDevice dev={0};dev.device_family=ZUNE_FAMILY_PAVO;dev.mtpz_authenticated=1;volatile sig_atomic_t stop=0;
+ int uncertain=0,clean=0,delivered=0;const char *failure=NULL;HdNetworkControl control;char diag[256];
+ #define HOLD_RUN(duration,ipv4) hd_network_probe_run_control(&dev,out,&stop,ipv4,hold_tick,&delivered,0,duration, \
+     &uncertain,&clean,&failure,diag,sizeof(diag),&control)
+ calls=polls=closes=ends=0;mode=20;now=0;hold_stop=15000;max_limit=0;
+ check(HOLD_RUN(20000,callback)!=0&&!strcmp(failure,"deadline")&&clean&&!uncertain&&closes==1&&ends==1,
+       "a held session still ends by its deadline and closes in order");
+ check(now>=34750&&now<35250&&control.held_ms>=14500&&control.held_ms<=15000,
+       "requests keep the session open 20 s past the last one");
+ check(max_limit==2*HD_NETWORK_ART_SEND_MAX,"the outbound budget grows by one budget per duration held");
+ calls=polls=closes=ends=0;now=0;hold_stop=INT64_MAX;max_limit=0;
+ check(HOLD_RUN(20000,callback)!=0&&!strcmp(failure,"deadline")&&now>=60000&&now<60500&&control.held_ms==40000
+       &&max_limit==HD_NETWORK_ART_SEND_HELD_MAX&&closes==1&&ends==1,
+       "requests that never stop end at three durations");
+ calls=polls=closes=ends=0;now=0;hold_stop=INT64_MAX;
+ check(HOLD_RUN(360000,callback)!=0&&now>=900000&&now<900500&&control.held_ms==540000,
+       "never longer than 15 minutes");
+ calls=polls=closes=ends=0;now=0;hold_stop=0;max_limit=0;
+ check(HOLD_RUN(20000,callback)!=0&&now>=20000&&now<20500&&!control.held_ms&&max_limit==HD_NETWORK_ART_SEND_MAX,
+       "no requests: the duration and budget apply as before");
+ calls=polls=closes=ends=0;mode=21;now=0;
+ check(HOLD_RUN(240000,callback)!=0&&!strcmp(failure,"link-not-started")&&now>=30000&&now<30500
+       &&clean&&!uncertain&&closes==1&&ends==1,
+       "a link that does not come up in 30 s ends the session early, in order");
+ calls=polls=closes=ends=0;now=0;
+ check(HOLD_RUN(40000,NULL)!=0&&strcmp(failure,"link-not-started")&&now>=40000&&closes==1&&ends==1,
+       "a plain probe keeps observing for its whole duration");
+ #undef HOLD_RUN
+}
+int main(void){FILE *out=tmpfile();assert(out);state_tests(out);observed_ack_budget_test(out);framing_tests(out);diagnostic_tests();startup_tests(out);run_transport(out);hold_tests(out);fclose(out);printf("HD network probe: %d checks passed; no USB\n",checks);return 0;}

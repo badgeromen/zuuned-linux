@@ -101,6 +101,43 @@ Item {
             compare(button.visible, true)
             compare(title.width, titleWidth)
         }
+        function test_artistCompletionStaysVisibleInCollapsedAndExpandedQueue() {
+            const entry = create({type:"track", status:"artist-pending", statusNote:"Finishing artist sync",
+                groupInfo:({kind:"album", title:"Album", subtitle:"Artist", count:8,
+                    doneCount:0, failedCount:0, artistPendingCount:8, firstEntryId:"episode-1"})})
+            const detail = findChild(entry, "queueGroupDetail")
+            verify(detail.text.indexOf("finishing artist sync") >= 0)
+            entry.expanded = true
+            const note = findChild(entry, "queueEntryStatusNote")
+            verify(note.visible)
+            compare(note.text, "Finishing artist sync")
+            entry.status = "artwork-warning"
+            entry.statusNote = "Music sent; artwork incomplete"
+            entry.groupInfo = {kind:"album", title:"Album", subtitle:"Artist", count:8,
+                doneCount:0, failedCount:0, artworkWarningCount:8, firstEntryId:"episode-1"}
+            verify(detail.text.indexOf("artwork incomplete") >= 0)
+            verify(note.visible)
+            compare(note.text, "Music sent; artwork incomplete")
+        }
+        function test_unsentRowsAfterAnEarlyStopAreNotFailures() {
+            const entry = create({type:"track", status:"failed", statusNote:"not sent: the zune is full",
+                groupInfo:({kind:"album", title:"Album", subtitle:"Artist", count:8,
+                    doneCount:2, failedCount:6, notSentCount:6, firstEntryId:"episode-1"})})
+            const detail = findChild(entry, "queueGroupDetail")
+            compare(detail.text, "Artist · 6 not sent / 8")
+            compare(detail.color, Theme.warning)
+            entry.expanded = true
+            const note = findChild(entry, "queueEntryStatusNote")
+            verify(note.visible)
+            compare(note.text, "not sent: the zune is full")
+            compare(note.color, Theme.warning)
+            entry.groupInfo = {kind:"album", title:"Album", subtitle:"Artist", count:8,
+                doneCount:2, failedCount:6, notSentCount:5, firstEntryId:"episode-1"}
+            compare(detail.text, "Artist · 1 failed / 8")
+            compare(detail.color, Theme.pink)
+            entry.statusNote = "Device refused the file"
+            compare(note.color, Theme.activePink)
+        }
         function test_expandedGroupRemovesIndividualAndGroupIndependently() {
             const entry = create()
             const header = findChild(entry, "queueGroupArea")

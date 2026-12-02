@@ -156,3 +156,4 @@ bash packaging/tests/playlist-readiness.sh
 bash packaging/tests/photo-readiness.sh
 bash tests/profile-preservation/run.sh
 bash tests/profile-preservation/tracks.sh
+bash tests/profile-preservation/videos.sh

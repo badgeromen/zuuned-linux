@@ -70,11 +70,17 @@ void VideoBrowserModel::setDeviceVideos(const QVariantList &v) {
     // episodes on displayTitle, which is the SHOW title, so its episode
     // badges could never be per-episode. Movies keep the mac's cleaned-
     // title match.
-    static const QRegularExpression tvWire(
-        QStringLiteral("^(.*) - S(\\d{1,2})E(\\d{1,3})(?: - .*)?$"));
-
+    // The binding re-delivers the device list whenever it notifies; only a
+    // different list changes the keys, the badges or the log.
+    if (v == m_deviceVideos)
+        return;
     m_deviceVideos = v;
-    m_deviceKeys = deviceVideoKeys(v);
+    QSet<QString> keys = deviceVideoKeys(v);
+    if (keys == m_deviceKeys) {
+        emit deviceVideosChanged();
+        return;
+    }
+    m_deviceKeys = std::move(keys);
     // Matching is invisible when it silently fails — log a sample so a
     // "no badges" report is diagnosable from the app log.
     if (!m_deviceKeys.isEmpty()) {
@@ -150,6 +156,11 @@ void VideoBrowserModel::setDeviceConnected(bool c) {
 void VideoBrowserModel::scheduleRebuild() {
     if (!m_throttle.isActive())
         m_throttle.start();
+}
+
+bool VideoBrowserModel::onMovieShelf(const LibVideo &v) {
+    return !v.isTV() && v.category != QLatin1String("music_video")
+        && v.category != QLatin1String("other");
 }
 
 QString VideoBrowserModel::displayTitle(const LibVideo &v) {
@@ -246,7 +257,7 @@ void VideoBrowserModel::rebuild() {
         return false;
     };
 
-    // ── Movies: only FULLY ready items (lookup done AND poster) ──
+    // ── Movies: every movie (onMovieShelf); a TMDB match groups versions ──
     struct MovieAgg {
         QVector<const LibVideo *> versions;
         const LibVideo *primary = nullptr;
@@ -301,11 +312,12 @@ void VideoBrowserModel::rebuild() {
             }
         }
 
-        // Identity and art are independent: a chosen match with no
-        // poster is still a movie (the placeholder stands in).
-        if (!v.isTV() && !filed
-            && (v.tmdbId < 0 || (v.tmdbCached && v.tmdbId > 0))) {
-            if (v.tmdbId > 0) {
+        // Identity and art are independent: a movie with no poster (no
+        // match yet, none found, or a match without one) shows the
+        // placeholder. Until 2026-12-01 only looked-up movies were
+        // listed, so a large or offline library showed an empty tab.
+        if (onMovieShelf(v)) {
+            if (v.tmdbCached && v.tmdbId > 0) {
                 MovieAgg &agg = byTmdb[v.tmdbId];
                 agg.versions.append(&v);
             } else {
@@ -322,7 +334,10 @@ void VideoBrowserModel::rebuild() {
             return ra > rb;
         return a->filesize > b->filesize;
     };
-    QVariantList movieList;
+    // Sorted by title, each title read once: comparing through the rows'
+    // maps took 45-120 ms per rebuild with 9,800 movies.
+    QVector<std::pair<QString, QVariantMap>> movieRows;
+    movieRows.reserve(byTmdb.size() + looseMovies.size());
     for (auto it = byTmdb.begin(); it != byTmdb.end(); ++it) {
         auto &agg = it.value();
         std::sort(agg.versions.begin(), agg.versions.end(), better);
@@ -332,20 +347,21 @@ void VideoBrowserModel::rebuild() {
         for (const LibVideo *v : agg.versions)
             ids.append(double(v->id));
         m.insert(QStringLiteral("versionIds"), ids);
-        movieList.append(m);
+        movieRows.append({m.value(QStringLiteral("title")).toString(), std::move(m)});
     }
     for (const LibVideo *v : looseMovies) {
         QVariantMap m = videoMap(*v);
         m.insert(QStringLiteral("versionCount"), 1);
         m.insert(QStringLiteral("versionIds"), QVariantList{double(v->id)});
-        movieList.append(m);
+        movieRows.append({m.value(QStringLiteral("title")).toString(), std::move(m)});
     }
-    std::sort(movieList.begin(), movieList.end(),
-              [](const QVariant &a, const QVariant &b) {
-        return QString::compare(a.toMap().value(QStringLiteral("title")).toString(),
-                                b.toMap().value(QStringLiteral("title")).toString(),
-                                Qt::CaseInsensitive) < 0;
+    std::sort(movieRows.begin(), movieRows.end(), [](const auto &a, const auto &b) {
+        return QString::compare(a.first, b.first, Qt::CaseInsensitive) < 0;
     });
+    QVariantList movieList;
+    movieList.reserve(movieRows.size());
+    for (auto &row : movieRows)
+        movieList.append(std::move(row.second));
 
     // Series tiles (shared by TV and Anime pivots).
     const auto buildSeriesList = [this](const QHash<QString, SeriesAgg> &aggs) {

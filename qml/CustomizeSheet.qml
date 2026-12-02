@@ -25,6 +25,9 @@ Popup {
     property var hdArtDraft: ({})
     property bool hdArtChanged: false
     property int hdArtGeneration: 0
+    property var hdArtAutomatic: ({})
+    property string hdArtDiscoveryStatus: "idle"
+    property string hdArtPreviewRequest: ""
     property string artSource: ""
     property var artUrls: []
     property var results: []
@@ -98,6 +101,23 @@ Popup {
         requestSerial++
         return Date.now().toString(36) + "-" + requestSerial + "-" + Math.random().toString(36).slice(2)
     }
+    function hdDraftFromManifest(manifest, revision) {
+        const fileUrl = path => path ? "file://" + path.split("/").map(encodeURIComponent).join("/") : ""
+        return {
+            expectedRevision: revision || "",
+            background: fileUrl((manifest.background || {}).original),
+            thumbnail: fileUrl((manifest.thumbnail || {}).original),
+            gallery: (manifest.gallery || []).map(item => fileUrl(item.original)),
+            biography: manifest.biography || ""
+        }
+    }
+    function requestHdPreview(explicitSearch) {
+        if (busy || kind !== "artist" || !service.requestHdArtistArtworkPreview) return
+        hdArtPreviewRequest = token()
+        hdArtDiscoveryStatus = "lookingUp"
+        service.requestHdArtistArtworkPreview(hdArtPreviewRequest,
+            String(current.name || current.title || "").trim(), explicitSearch)
+    }
     function openFor(ctx) {
         if (busy) return
         ctx = service.customizeContext(ctx.kind, ctx)
@@ -124,14 +144,10 @@ Popup {
         selectedArt = ""
         artReset = false
         const hd = ctx.hdArtistArt || ({})
-        const fileUrl = path => path ? "file://" + path.split("/").map(encodeURIComponent).join("/") : ""
-        hdArtDraft = {
-            expectedRevision: hd.revision || "",
-            background: fileUrl((hd.background || {}).original),
-            thumbnail: fileUrl((hd.thumbnail || {}).original),
-            gallery: (hd.gallery || []).map(item => fileUrl(item.original)),
-            biography: hd.biography || ""
-        }
+        hdArtAutomatic = ctx.hdArtistArtAutomatic || ({})
+        hdArtDiscoveryStatus = ctx.hdArtistArtDiscoveryStatus || "idle"
+        hdArtPreviewRequest = ""
+        hdArtDraft = hdDraftFromManifest(hd.background ? hd : hdArtDiscoveryStatus === "disabled" ? ({}) : hdArtAutomatic, hd.revision)
         hdArtChanged = false
         errorMessage = ""
         artError = ""
@@ -340,6 +356,8 @@ Popup {
             searchIdentity()
         if (value === "art" && artNeedsRefresh)
             loadArt()
+        if (value === "hd" && kind === "artist" && hdArtPreviewRequest === "")
+            requestHdPreview(false)
     }
     function resetDraft() {
         if (busy) return
@@ -383,6 +401,8 @@ Popup {
     }
     onClosed: {
         hdArtGeneration++
+        hdArtPreviewRequest = ""
+        if (service.requestHdArtistArtworkPreview) service.requestHdArtistArtworkPreview("", "", false)
         artRequest = ""; identityRequest = ""
         clearArtCache()
         artLoading = false; searching = false
@@ -394,6 +414,17 @@ Popup {
     }
     Connections {
         target: sheet.service
+        function onHdArtistArtworkPreviewReady(requestId, artist, manifest, status) {
+            if (!sheet.visible || sheet.kind !== "artist" || requestId !== sheet.hdArtPreviewRequest
+                || artist !== String(sheet.current.name || sheet.current.title || "").trim()) return
+            sheet.hdArtAutomatic = manifest
+            sheet.hdArtDiscoveryStatus = status
+            // Merely seeing automatic selections never saves or dirties a draft.
+            // Late discovery must not replace a manual choice or an in-flight Apply.
+            if (!sheet.busy && !sheet.hdArtChanged && status !== "disabled"
+                && !(sheet.current.hdArtistArt || {}).background)
+                sheet.hdArtDraft = sheet.hdDraftFromManifest(manifest, "")
+        }
         function onCustomizeArtReady(requestId, urls, error) {
             if (!sheet.visible) return
             for (const key of sheet.artCacheOrder) {
@@ -688,7 +719,8 @@ Popup {
                         id: pivots
                         spacing: Theme.spaceXxl
                         Repeater {
-                            model: sheet.kind === "artist"
+                            // Untagged songs' "Unknown Artist" gets no HD pictures.
+                            model: sheet.kind === "artist" && sheet.current.hdArtistArtAvailable !== false
                                 ? [{label:"identity",value:"ident"},{label:"artwork",value:"art"},{label:"Zune HD",value:"hd"}]
                                 : [{label:"identity",value:"ident"},{label:"artwork",value:"art"}]
                             Button {
@@ -1221,8 +1253,11 @@ Popup {
                     }
                     HdArtistArtEditor {
                         draft: sheet.hdArtDraft
+                        discovered: sheet.hdArtAutomatic
+                        discoveryStatus: sheet.hdArtDiscoveryStatus
                         busy: sheet.busy
                         contextVersion: sheet.hdArtGeneration
+                        onFindImages: sheet.requestHdPreview(true)
                         onEdited: next => { sheet.hdArtDraft = next; sheet.hdArtChanged = true }
                     }
                 }

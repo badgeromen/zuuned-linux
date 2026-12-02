@@ -2,6 +2,7 @@
  * Windows captures; the creation sequence is referenced in SPOKEN_MEDIA_RESEARCH.
  * Every operation is synchronous and must share the caller's device serializer. */
 #include "zune_internal.h"
+#include "hd/hd_artist_index.h"
 #include "mtp_text.h"
 #include <fcntl.h>
 
@@ -261,6 +262,7 @@ mismatch:
 
 static int podcast_cleanup(ZuneDevice *dev, uint32_t id, uint32_t *out, const char *stage)
 {
+    artist_index_drop(dev);
     uint16_t original = dev->ptp.last_response;
     char detail[256];
     snprintf(detail, sizeof(detail), "%s", zune_get_error() ? zune_get_error() : "");

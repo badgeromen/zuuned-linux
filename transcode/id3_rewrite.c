@@ -9,6 +9,7 @@
 
 #include "id3_rewrite.h"
 #include "disc_tag.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -314,14 +315,21 @@ static long id3v2_tag_bytes(const uint8_t *buf, long size)
 
 /* ---- Write ID3v2.3 tag ---- */
 
-/*
- * Write ID3v2.3 frames to a file. Returns total bytes written for frame data
- * (not including the 10-byte header).
- */
-static uint32_t write_id3v2_3_frames(FILE *fp, const ID3Frame *frames, int count)
+/* Every write is checked: on a full disk (ENOSPC) or an I/O error the
+ * retag fails and its partial output is removed, never returned. */
+static int write_all(FILE *fp, const void *data, size_t size)
 {
-    uint32_t total = 0;
+    if (size == 0 || fwrite(data, 1, size, fp) == size) return 1;
+    fprintf(stderr, "[zuuned] retag write failed: %s\n", strerror(errno));
+    return 0;
+}
 
+/*
+ * Write ID3v2.3 frames to a file. Returns 1 when every frame (header and
+ * data) was written, 0 on a write error.
+ */
+static int write_id3v2_3_frames(FILE *fp, const ID3Frame *frames, int count)
+{
     for (int i = 0; i < count; i++) {
         /* Skip empty frames */
         if (frames[i].size == 0) continue;
@@ -332,17 +340,16 @@ static uint32_t write_id3v2_3_frames(FILE *fp, const ID3Frame *frames, int count
         encode_be32(frames[i].size, hdr + 4);
         hdr[8] = 0;  /* No flags in v2.3 output */
         hdr[9] = 0;
-        fwrite(hdr, 1, 10, fp);
-        fwrite(frames[i].data, 1, frames[i].size, fp);
-        total += 10 + frames[i].size;
+        if (!write_all(fp, hdr, 10) || !write_all(fp, frames[i].data, frames[i].size))
+            return 0;
     }
 
-    return total;
+    return 1;
 }
 
 /* ---- Write ID3v1 tag ---- */
 
-static void write_id3v1(FILE *fp, const ID3Frame *frames, int count)
+static int write_id3v1(FILE *fp, const ID3Frame *frames, int count)
 {
     uint8_t tag[ID3V1_TAG_SIZE];
     memset(tag, 0, sizeof(tag));
@@ -378,7 +385,7 @@ static void write_id3v1(FILE *fp, const ID3Frame *frames, int count)
         free(text);
     }
 
-    fwrite(tag, 1, ID3V1_TAG_SIZE, fp);
+    return write_all(fp, tag, ID3V1_TAG_SIZE);
 }
 
 /* ---- Public API ---- */
@@ -632,6 +639,7 @@ static char *retag_core(const char *mp3_path, const char *album_artist,
         return NULL;
     }
 
+    int written = 1;
     if (frame_count > 0) {
         /* Calculate total frame data size first */
         uint32_t frames_size = 0;
@@ -649,30 +657,44 @@ static char *retag_core(const char *mp3_path, const char *album_artist,
         header[4] = 0;   /* Revision 0 */
         header[5] = 0;   /* No flags */
         encode_syncsafe(tag_content_size, header + 6);
-        fwrite(header, 1, ID3V2_HEADER_SIZE, fout);
+        written = write_all(fout, header, ID3V2_HEADER_SIZE);
 
         /* Write frames */
-        write_id3v2_3_frames(fout, frames, frame_count);
+        written = written && write_id3v2_3_frames(fout, frames, frame_count);
 
         /* Write padding */
         uint8_t zeros[1024];
         memset(zeros, 0, sizeof(zeros));
-        fwrite(zeros, 1, PADDING_SIZE, fout);
+        written = written && write_all(fout, zeros, PADDING_SIZE);
     }
 
     /* Write audio data */
-    fwrite(file_data + audio_start, 1, (size_t)audio_size, fout);
+    written = written && write_all(fout, file_data + audio_start, (size_t)audio_size);
 
     /* Write ID3v1 tag */
     if (frame_count > 0) {
-        write_id3v1(fout, frames, frame_count);
+        written = written && write_id3v1(fout, frames, frame_count);
     }
 
-    fclose(fout);
+    /* Data still buffered when the disk fills up only fails at the flush. */
+    if (written && (ferror(fout) || fflush(fout) != 0)) {
+        fprintf(stderr, "[zuuned] retag flush failed: %s\n", strerror(errno));
+        written = 0;
+    }
+    if (fclose(fout) != 0 && written) {
+        fprintf(stderr, "[zuuned] retag close failed: %s\n", strerror(errno));
+        written = 0;
+    }
 
     /* Cleanup */
     for (int i = 0; i < frame_count; i++) free(frames[i].data);
     free(file_data);
+
+    if (!written) {
+        /* A partial file is never a result (nor renamed over an original). */
+        unlink(output_path);
+        return NULL;
+    }
 
     fprintf(stderr, "[zuuned] retagged to ID3v2.3: %s\n", output_path);
     return strdup(output_path);

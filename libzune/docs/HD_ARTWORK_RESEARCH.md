@@ -2,11 +2,91 @@
 
 Active private workstream, 2026-10-17 onward. This concerns full-screen artist
 imagery during music playback on a Zune HD, separately from album representative
-sample covers. Native PPP/IP and HTTP exchanges now work on the tested HD.
-One existing artist's DA97 was temporarily assigned an experimental routing GUID
-with durable recovery and exact readback. No artwork request or image delivery
-has been observed. Now Playing image presentation remains unproven. See the
-October 18 experiment below for the restoration outcome.
+sample covers. The dated entries below preserve historical findings. Image
+delivery is now demonstrated, but immediate refresh of older artists remains
+inconsistent. See the October 21 results before interpreting earlier gates.
+
+## October 21 normal multi-artist GUI sync
+
+Following the missing-folder correction, the user ran ordinary Zuuned music sync
+and confirmed it worked well. The persisted sync report records 23 tracks,
+four successful album buckets, zero failures and three delivered HD sets:
+
+| Artist | Albums | Distinct image responses acknowledged | HTTP requests |
+|---|---|---|---|
+| Avenged Sevenfold | two albums | 8/8 | 38 |
+| Artist R | one album | 2/2 | 9 |
+| Artist C | one album | 6/6 | 14 |
+
+Each report has READY true, status OK, network closed, no reconnect requirement
+and no transport uncertainty. Repeated requests count once per distinct image.
+The final CleanDataStore succeeded. Biography endpoint ACKs are recorded
+separately; these reports do not establish automatic biography text retrieval.
+The private app evidence is `build/hd-art-evidence/root-check/relaunch.log` and
+the saved last-sync report. This fresh-artist success does not supersede the
+cached existing-artist refresh limitation below.
+
+## October 21 user-confirmed refresh workflow
+
+The user reconfirmed that their HD requests new artwork only after removing the
+existing artist and adding it again. Treat manual removal/re-index/music resync
+as the working refresh procedure for those artists. This is user-reported
+physical behavior, not an additional automated hardware gate. It agrees with
+the older-artist failures below; the recently created Adele delivery remains a
+bounded exception. Enrollment/indexing success alone must not be reported as
+successful cache refresh. Zuuned's discovered-picture preview performs no USB
+writes or implicit removal. No new device operation was run for this UI change.
+
+## October 21 existing-artist enrollment and refresh
+
+The private automatic-artwork candidate exposes read-only artist snapshots,
+guarded zero-GUID enrollment and checked single-operation indexing. See
+[HD_ARTWORK_API.md](HD_ARTWORK_API.md). Enrollment requires the caller to journal
+the complete original identity durably before writing. It never replaces a
+nonzero GUID, creates another artist or deletes existing media.
+
+- **Adele:** an existing, recently created artist with zero DA97 was enrolled,
+  indexed with acknowledged `0x9108`, and served on a later connection. Eleven
+  HTTP queries included overview/background/biography/gallery routes. One
+  background received an acknowledgment. Its binding remains enrolled. This
+  establishes delivery for that artist, not screen display or a complete gallery.
+- **Billie Eilish:** exact enrollment and indexing succeeded, but neither the
+  same-session catalog nor a later 240-second session received image requests.
+  Its original zero DA97 was restored using guarded recovery and checked indexing.
+- **Artist L through the actual GUI/services:** automatic preparation supplied
+  eight assets. Enrollment, indexing and READY succeeded, but the 240-second
+  session received no HTTP requests. The GUI reported incomplete delivery and
+  uploaded no media. Its original zero binding was restored afterward.
+
+Final readback matches the original 926-object inventory, album references and
+track artist links byte for byte. All 26 artist names/bindings match the original
+except Adele's retained successful enrollment. No artist was deleted/recreated.
+Private evidence is in the application's ignored
+`build/hd-art-evidence/existing-artist-2026-10-21/` directory. Recovery journals
+must remain private; the isolated GUI journal predates its explicit restoration.
+
+One startup exposed a valid PPP/IP frame where the old handshake required the
+literal CLIENT signal. The candidate accepts a bounded, validated warm HDLC
+boundary and requires fresh bidirectional LCP/IPCP negotiation before READY.
+Malformed frames and stale acknowledgments remain rejected. The network suite
+passes 294 sanitizer checks. Hardware recovery through that specific warm branch
+has not yet been independently demonstrated.
+
+### Refresh-trigger investigation
+
+The ten original Windows captures contain no `0x9201`/`0x9202` commands, and the
+tested Pavo does not advertise or accept those operations. Decoded `0x9806`
+SetObjectPropList datasets concern tracks, photos and albums; none demonstrates
+an artist-handle refresh. Sending an artist GUID through that setter is not an
+established refresh contract.
+
+Offline firmware tracing found a fresh-artist path that explicitly queues
+catalog downloads, while the examined existing-object path has follow-up
+branches for tracks/albums but no equivalent artist branch. Periodic ArtistView
+processing is a separate lead. These are inferred internal control-flow roles,
+not a proven USB trigger. Next investigate scheduler callers and MTP property
+handlers; do not treat guessed vendor commands, repeated idle polling or artist
+deletion as a solution.
 
 ## Evidence boundaries
 
@@ -1230,3 +1310,900 @@ content without opening USB. No physical-device operation was performed for this
 extraction. Fresh application sync ordering, multiple artists, persistence and
 existing-artist refresh remain hardware gates. The guide records review targets
 for the user's upcoming libzune hardening work.
+
+
+## October 21 missing artist-folder sync failure
+
+A normal 79-track Zweihänder sync reached native network READY, then stopped
+before artist creation and requested no images. All seven album buckets failed.
+Read-only live association inventory found only two podcast folders, with no
+`Artists` root. The public API had accidentally promoted the successful research
+fixture's existing-folder precondition into a requirement. Ordinary artist forge
+uses parent zero. A second bug classified the local missing-folder rejection as
+uncertain transport because the last successful response was passed to the
+failure classifier with an invented negative transaction result.
+
+The correction prefers a verified Artists root and uses storage root only after
+complete, unambiguous absence. Malformed/read-failed/duplicate root inventories
+still refuse creation. Strict artist readback includes parent/storage/format.
+The API reports the failed stage and tracks real transaction failures separately
+from fully received validation failures. Attempted writes remain non-retryable.
+Software fixtures cover empty/unrelated/malformed/duplicate associations, wrong
+storage, definite refusal, timeout, parent normalization and readback mismatch.
+Software gates passed: 115 public API sanitizer checks, 115 enrollment checks,
+294 network checks and 12 teardown checks. The app's 61 worker checks passed.
+The live worker recovered the seven album objects and covers using all original
+79 audio handles. Subsequent scans retained their IDs, titles, sizes and track
+numbers and reported seven albums/one artist. No original audio was uploaded or
+deleted. The first repair session never reached READY; it closed safely and
+ordinary music organization continued. A reset and enrollment/re-index session
+reached READY and received one catalog request, but zero image requests. A
+following read-only catalog session also fetched no images. Neither is delivery.
+
+A fresh Adele/Skyfall two-track gate uses the production native transcode and
+DeviceWorker paths, with the existing 79-track baseline checked first. This
+separately tests creation at storage root rather than enrollment of a cached
+artist. Private evidence is under the parent app's ignored
+`build/hd-art-evidence/root-check/` directory. See the final delivery/readback
+results below.
+
+
+Fresh-gate result: `zune_hd_art_ensure_artist` created artist `134217776`
+at storage root; exact parent/storage/format/name/GUID proof passed. The worker
+created Skyfall album `100663374`, linking the two freshly uploaded tracks
+`16778153` and `16778154`. Public status was OK: READY true, 16 HTTP requests,
+all eight image assets acknowledged, network closed, no transport uncertainty
+or reconnect requirement. The set contains a background, thumbnail and six
+gallery images. Its biography text is empty; a biography endpoint response was
+acknowledged but does not establish automatic biography fetching/content.
+
+Post-finalize native worker readback reports 81 tracks, eight albums and two
+artists. Both new MP3s were extracted through DeviceWorker and their SHA-256
+hashes matched the prepared uploads exactly. All original 79 handles, titles,
+sizes and restored artist membership remain. No existing audio was deleted or
+reuploaded. Final on-device visual presentation remains a user check; byte
+acknowledgments alone do not prove screen display. The cached Zweihänder artist
+still fetched no replacement pictures; this fix does not claim cache refresh.
+
+
+## Serialized music and PPP interleaving hardware gate (2026-10-22)
+
+User-authorized standalone test on the connected Zune HD, VID/PID
+045e:063e, Pavo firmware-family property 0x06040001. Zuuned was closed.
+Inspected/built private HEAD df0adc66738aca5ba7d21a850bf5d15030668220 **with
+existing uncommitted artwork changes**; this is not a pristine release result.
+Exact source and executable hashes, private USB captures, durable journals,
+fixtures and timestamped logs are in the parent application's ignored
+`build/hd-art-evidence/interleave-2026-10-22/` directory. Raw USB captures can
+contain authentication traffic and must not be published as public evidence.
+
+The preflight of the existing `zunetool hd-art-serve --album-sync` harness
+stopped without mutation because it required Artists/Albums associations. This
+HD uses storage-root artist/album objects. An isolated copy of the research
+harness accepts storage root only after successful complete association
+inventory finds those folders absent, matching the current public enrollment
+policy. Existing roots are still verified; inventory errors still fail. No
+production C sources or public APIs were changed for this experiment.
+
+Two unique synthetic artists each received three four-second, quiet-tone MP3s
+(65,244 bytes each), a cover, a 480x800 background, a distinct 480x800 gallery
+image, a 160x160 thumbnail and a short test biography. These are test fixtures,
+not replacements for any existing artist. The first run advanced one object
+per PPP poll. The second deliberately withheld the second song until the
+background was TCP-acknowledged, and the third until the gallery was acknowledged.
+The single thread alternated complete PTP transactions; it never inserted a
+PPP command inside an active SendObject transaction.
+
+Second-run trace, UTC:
+
+| Time | Observed event |
+| --- | --- |
+| 20:22:55.840 | Open tunnel, 0x922b parameters (3,1,0). |
+| 20:22:59.566 | SendObject for first MP3, transaction 202. |
+| 20:23:00.035 | First MP3 metadata and exact payload readback verified. |
+| 20:23:01.593 | HD requests the fixture background over HTTP. |
+| 20:23:03.290 | Second MP3 SendObject, transaction 282, admitted only after background acknowledgment. |
+| 20:23:03.903 | Second MP3 verified; one image acknowledged. |
+| 20:23:05.753 | Third MP3 SendObject, transaction 320, admitted only after gallery acknowledgment. |
+| 20:23:06.177 | Third MP3 verified; all three images acknowledged. |
+| 20:24:24.869 | End network mode, 0x9230(2). |
+| 20:24:24.872 | Close tunnel, 0x922b(3,2,0). |
+| 20:24:25.603 | Final payload/reference/inventory proof and reindex handoff succeeded. |
+
+The second capture contains 608 command/response pairs between tunnel open and
+close with zero command overlap and no outstanding command at close. Both
+runs returned zero, acknowledged all three distinct image assets and the
+biography, and verified every new song byte-for-byte plus album references.
+Final inventory checks retained every pre-test handle. No pre-existing media
+was deleted or reuploaded. The first run created a journaled Music association;
+the second reused it. Both test albums remain for on-device inspection:
+
+- **Zuuned Interleave Lab 1022 / One Wire Three Songs**, tracks
+  16779049, 16779050, 16779051.
+- **Zuuned Interleave Gated 1022 / Music Then Art Then Music**, tracks
+  16779052, 16779053, 16779054.
+
+A subsequent independent library read found all six tracks after reindexing.
+However, several new OpenSession attempts, including this readback, timed out
+and required the existing automatic USB reset/retry. These timeouts also
+occurred during preflight before any experimental writes. This proves recovery
+worked, not that reconnect is reliable or that interleaving caused the timeout.
+Do not describe this as a fully clean reconnect gate.
+
+Limits and next step: this proves serialized MTP/PPP coexistence for short music
+files on this HD, not simultaneous independent USB pipes, large movie transfers,
+throughput improvement, Windows/macOS hardware behavior, or on-screen artwork
+acceptance. Display and audio playback require a person checking the device.
+The research server waited until its approximately 89-second observation cutoff
+although the second run had acknowledged all images around ten seconds after
+opening. Production artwork code has separate lifecycle logic; this experiment
+must not be treated as a benchmark of its idle-close policy. Next validate bounded
+service gaps using realistic music sizes, separate asset acknowledgment from
+network shutdown, and investigate OpenSession recovery before app integration.
+No extra networking dependency, kernel interface, or external server was used.
+
+
+## Larger serialized MTP/PPP sample (2026-10-22)
+
+The user confirmed both earlier small-test entries were visible and authorized
+a larger sample. This is visibility evidence for the earlier fixtures, not an
+explicit confirmation of every gallery image or playback on the new fixtures.
+
+Two further standalone runs on the same Pavo HD each created a fresh synthetic
+artist and 12-track album. Each uploaded 128,702,980 audio bytes, with individual
+MP3s from 1,920,940 to 23,051,280 bytes, plus eight distinct JPEGs totaling
+223,009 bytes and a nonempty biography. Each set contains a background, a
+thumbnail and six gallery images. The audio is quiet generated test material;
+the largest repeated-frame MP3 was fully decoded locally with FFmpeg without
+errors. The total new music uploaded is 257,405,960 bytes across 24 tracks.
+
+Private evidence: parent application
+`build/hd-art-evidence/interleave-large-2026-10-22/`. `provenance.txt` records
+private HEAD, the linked archive and isolated harness hashes. `run.py` records
+UTC timestamps and owns a device-filtered USB capture; each run includes a
+mutation journal, raw log, capture, decoded PTP headers and metrics. Raw captures
+remain private. Production sources and public APIs were not changed.
+
+The harness retains the prior storage-root fallback and single USB owner.
+It waits for the background acknowledgment before song two, then advances one
+complete object/upload/readback step per PPP polling iteration without waiting
+for gallery completion. Six artwork flows were active during the larger music
+steps. This tests real network traffic alongside music, rather than merely
+keeping an idle tunnel open. No command interrupts a SendObject data phase.
+
+| Hardware result | Run 1 | Run 2 |
+| --- | --- | --- |
+| New MP3s, exact initial and final byte readback | 12/12 | 12/12 |
+| Distinct image assets acknowledged | 8/8 | 8/8 |
+| Biography acknowledged | Yes | Yes |
+| Longest SendObject command-to-response | 3.310 s | 3.298 s |
+| Longest interval between PPP read commands | 5.184 s | 5.176 s |
+| Median interval between PPP read commands | 0.251 s | 0.251 s |
+| PTP command/response pairs while tunnel open | 1,606 | 1,581 |
+| Overlapping commands or pending command at tunnel close | 0 | 0 |
+| Server flow timeouts / capacity refusals | 0 / 0 | 0 / 0 |
+| Final graph, baseline-handle inventory and reindex handoff | Pass | Pass |
+| Harness exit status | 0 | 0 |
+
+Both runs acknowledged nine image responses because the background was fetched
+twice; there were eight distinct image assets per artist, not nine. Each server
+reported three rejected input packets; the test did not classify those further,
+and must not be described as having zero rejected traffic or zero retransmits.
+Both runs had a peak of seven active server flows. All pre-existing handles
+survived the final inventory proof; no pre-existing media was deleted or
+reuploaded. The synthetic fixtures remain for visual inspection:
+
+- **Zuuned Large Wire Test 1 / Twelve Track Stress 1**: artist 134218975,
+  album 100664547, tracks 16779055 through 16779066.
+- **Zuuned Large Wire Test 2 / Twelve Track Stress 2**: artist 134218976,
+  album 100664548, tracks 16779067 through 16779078.
+
+Each new session initially hit a ten-second OpenSession timeout and recovered
+through libzune's existing automatic reset/retry before any new writes. That
+remains an unresolved reconnect issue, not a clean session-open result. Once
+connected, both PPP sessions ended mode/closed their stream and passed final
+proof. The three-minute research observation window was intentional: all
+images completed much earlier, roughly one minute after tunnel opening. It
+must not be used as a production completion-time benchmark.
+
+Conclusion: the larger sample supports portable, serialized MTP/PPP scheduling
+for music without an OS network interface or new library dependency. Five-second
+poll gaps include upload, property checks and full readback in this conservative
+harness; they are measured observations, not a safe firmware timeout bound.
+Next separate validation reads from scheduling, keep PPP responsive between
+complete transactions, investigate session reopening, and test larger/longer
+transactions separately. No claim is made for movie-size transfers, many-artist
+marathons, other firmware/platforms, or the new fixtures' physical display and
+playback until checked by the user.
+
+Post-reindex verification: a separate `zunetool list` found all 24 expected new track handles. Its first OpenSession also required automatic reset/retry; enumeration then completed.
+
+
+## Existing-artwork replacement without deletion (2026-10-22)
+
+The user requested an in-place replacement test after the larger transfer gate.
+Target: synthetic **Zuuned Large Wire Test 2**, artist handle 134218976, album
+100664548, tracks 16779067 through 16779078. Zuuned remained closed. Private
+source HEAD is still df0adc66738aca5ba7d21a850bf5d15030668220 with the previously
+recorded dirty changes. No production source or public refresh API was changed.
+Evidence is under the parent application's ignored
+`build/hd-art-evidence/refresh-in-place-2026-10-22/` directory.
+
+A standalone read-only audit saved the complete sorted object inventory, artist
+snapshot (including persistent ID, DA97 and DA99), object names, filenames,
+parents, storage, formats, persistent IDs, artist references and album track
+references. All 12 original MP3 payloads were read back and compared byte-for-byte
+to the local test files before and after the experiments. Replacement JPEGs have
+colored backgrounds and prominent **REVISION TWO** labels; replacement biography
+also starts with that marker.
+
+Experiment A: serve changed bytes under the original artist GUID and all original
+image UUIDs, using full network initialization and a 60-second observation.
+There were no MTP object writes, uploads or deletions. The HD requested all six
+gallery image UUIDs and acknowledged each replacement **13 times**, 78 completed
+image responses in total, across 90 HTTP requests. Distinct gallery delivery was
+6/6; background, thumbnail and biography had zero requests and zero ACKs.
+Network mode and stream closed cleanly at the deadline; the tool correctly exited
+1 because the requested full update, including biography, was incomplete.
+There were zero server flow timeouts or capacity refusals. Repeated receipt does
+not prove that firmware decoded, stored or displayed the replacement. It may be
+retry/cache behavior; no cause was established.
+
+Experiment B: in an isolated research executable only, allow the **one exact
+test artist** to receive a temporary new random catalog GUID at bidirectional
+IPCP readiness. Production nonzero-GUID overwrite refusal remains intact.
+Before writing, the harness compared the original audited persistent identity,
+scanned all artist GUIDs for collision, and durably saved the original snapshot
+and intended GUID. The artist's handle, persistent ID, name, album and tracks
+were preserved. SetObjectPropValue(0xDA97) succeeded with exact readback. During
+the following 60-second observation there were zero HTTP requests and zero image
+or biography ACKs. After clean tunnel shutdown, the original GUID was restored
+and verified. The capture contains exactly two object property writes, both to
+that artist's DA97 (apply and restore), and no create, delete, media upload or
+reference-changing operation. The tool exited 1 for incomplete artwork delivery.
+
+Final audit: all **100 saved snapshot files are byte-identical** before and
+after, including inventory, original artist GUID/persistent identity and album
+references. All 12 songs (128,702,980 bytes) again matched their original payloads.
+Nothing was deleted, recreated, renamed or reuploaded. Changed gallery HTTP
+responses are not represented by those MTP snapshots; a physical visual check
+remains necessary. The initial same-ID serving session needed the previously
+observed OpenSession reset/retry; the final audit connected without that timeout.
+
+Conclusion: gallery replacements can be offered to an existing artist and
+transport-acknowledged without deletion. **A reliable Now Playing background,
+thumbnail or biography refresh is not established.** Temporarily changing the
+catalog GUID did not trigger it in this bounded test. This does not prove refresh
+is impossible or identify the firmware cache invalidation mechanism. Next obtain
+a visual check of REVISION TWO in this artist's picture gallery, then investigate
+the separate cached-role behavior. Do not turn partial gallery ACKs into a full
+refresh success or automatically delete/recreate artists.
+
+## Repeated public API sessions and larger interleaving (2026-10-22)
+
+The next authorized hardware escalation used the same Pavo HD, private HEAD
+`df0adc66738aca5ba7d21a850bf5d15030668220` with the existing uncommitted changes.
+Production protocol sources were not changed for these experiments. Exact
+executable/archive hashes and dirty state are in each private evidence directory's
+`provenance.json`. Zuuned stayed closed and the tools held exclusive USB ownership.
+
+**Repeated public API sessions:** an isolated C harness called
+`zune_hd_art_serve()` twelve times on one breached MTP connection, using the
+existing `Zuuned Large Wire Test 2` identity and revised image bytes. Its READY
+callback only inspected and compared the complete public artist snapshot; it
+never enrolled, created, deleted or changed artist properties. The first serve
+window was 60 seconds; the other eleven were 15 seconds each. Every cycle called
+READY, closed the network, reported `safe_to_continue=1`, and reported no transport
+uncertainty or requested-but-unacknowledged image assets. Every result was PARTIAL,
+not a successful content update. Cycle one saw 70 HTTP requests and zero image
+asset ACKs; the later cycles saw no HTTP requests. Capture paths identify ten
+other catalog GUIDs, not this fixture's catalog GUID. This is a mostly idle
+network-lifecycle test, not twelve fully loaded artist transfers.
+
+The USB trace contains 2,813 correlated command/response pairs inside the twelve
+tunnel intervals, no overlapping commands, unanswered commands or failed PTP
+responses. Each open returned `0x2001` with `(0,0,2)`. Capture reported 21,100
+packets and zero drops. This did not reproduce the earlier eleventh-artist
+unexpected network-mode response; it does not rule out that loaded-session bug.
+Afterward, a new read-only audit again compared all twelve original MP3 payloads
+(128,702,980 bytes) exactly. All 100 saved identity/reference/inventory files
+were byte-identical to the prior post-refresh snapshot. Both initial breach and
+post-audit breach required the existing ten-second OpenSession reset/retry.
+
+Evidence: parent application `build/hd-art-evidence/soak-2026-10-22/`, including
+`soak.c`, `transfer.log`, private `wire.pcapng`, `ptp-metrics.json`,
+`requested-paths.json`, `after/` and `post-audit-run/`.
+
+**Reusable testing workflow:** the local Codex skill `zune-hardware-testing`
+now documents scoped fixture journals, serialized ownership, bounded escalation,
+uncertainty stopping rules and separate transport/readback/display gates. Its
+helpers record timestamped private evidence, compare exact snapshots, and analyze
+all captured tunnel intervals. Ten offline tests cover mismatch detection,
+missing/overlapping/failed responses, repeated sessions, capture startup failure,
+command exit propagation and overwrite refusal. The analyzer also reproduced the
+prior large-run result of 1,606 complete command pairs. A copy of the tested skill
+is retained with the next large-run evidence. These Python tools are development
+helpers only; they introduce no application or library runtime dependency.
+
+**Larger interleaving:** a fresh `Zuuned Long Wire Test 3 / Sixteen Track Stress 3`
+fixture uploaded sixteen quiet synthetic MP3s totaling **230,512,800 bytes**.
+The repeating size pattern was 30,735,040 / 15,367,520 / 7,683,760 / 3,841,880
+bytes, four times. The largest file decoded fully with FFmpeg before transfer.
+The original isolated interleaving harness and its size/capacity/journal guards
+were retained; no device objects were deleted or previous tracks reuploaded.
+
+All sixteen initial payload readbacks and all final payload/reference checks
+passed. The final inventory proof preserved every baseline handle and admitted
+only the journaled fixture additions. Eight distinct JPEG assets (background,
+thumbnail, six gallery members) and the biography were fully TCP acknowledged.
+The background was requested twice, so nine image responses is **eight** distinct
+images. There were zero server flow timeouts, zero capacity refusals, peak seven
+flows and three rejected input packets whose cause was not classified. The network
+mode/stream closed cleanly and CleanDataStore handoff succeeded; tool exit was 0.
+
+The capture contains 1,690 correlated PTP command/response pairs inside the tunnel,
+with no overlaps, pending transactions at close or failed PTP responses. There
+were sixteen MP3 sends. The longest SendObject command-to-response was **5.179 s**;
+the longest interval between PPP read commands was **7.516 s**, including the
+harness's upload/metadata/readback work. These are observations, not a safe timeout
+limit or movie-transfer certification. All 17,304 capture packets were received
+with zero reported drops. The three-minute observation budget was intentional,
+not the required time for image delivery or a production progress estimate.
+
+New retained identities: artist 134218977, album 100664549, tracks 16779079 through
+16779094, fixture folders 83888038 and 83888039. Evidence is in the parent app's
+ignored `build/hd-art-evidence/interleave-xl-2026-10-22/`: manifest, plan,
+pre-write binary journal, executable provenance, `run/`, `ptp-metrics.json` and
+`testing-skill/`. Initial OpenSession still required its existing reset/retry.
+No new physical display/playback confirmation is claimed.
+
+Next priorities remain distinct: (1) loaded multi-artist session repetition,
+not merely idle open/close cycles; (2) diagnose post-sever OpenSession timeouts;
+(3) discover a non-destructive cached background/biography refresh trigger.
+Larger successful uploads do not solve any of these by themselves. In particular,
+we must not silently delete/recreate an artist to turn refresh into first sync.
+
+Post-reindex follow-up: a separate read-only audit reconnected and read all sixteen
+new MP3s back, again matching all 230,512,800 bytes exactly. The album's ordered
+references matched the sixteen expected handles. Comparing the full sorted
+inventory with the pre-run snapshot found exactly the twenty intended additions
+(two fixture folders, artist, album, sixteen tracks), with no missing baseline
+handles. The reconnect again needed the ten-second OpenSession reset/retry.
+Evidence: `post-reindex/`, `post-reindex-run/` and
+`post-reindex-verification.json` in the larger-run directory. This confirms media
+persistence, not artwork rendering or audio playback on the physical screen.
+
+## Existing artist refresh and metadata replacement comparison (2026-10-22)
+
+The user explicitly authorized both experiments on existing synthetic artists.
+Private HEAD remained `df0adc66738aca5ba7d21a850bf5d15030668220` plus the previously
+recorded working changes. No production enrollment policy was relaxed. Isolated
+C harnesses, fixtures, original snapshots, mutation journals and private USB
+captures are in the parent app's `build/hd-art-evidence/refresh-ab-2026-10-22/`.
+Times in those logs are UTC on October 23; the local test date is October 22.
+
+### A: preserve the artist object, change catalog identity, reindex, reconnect
+
+Target: `Zuuned Large Wire Test 2`, artist 134218976, album 100664548, original
+track handles 16779067 through 16779078. A fresh baseline audit compared all
+128,702,980 audio bytes and saved 100 identity/reference/inventory files.
+The isolated harness allows a nonzero DA97 replacement only on this exact
+synthetic artist, after persistent-identity verification, a complete artist GUID
+collision check and a durable original-state/intended-GUID journal. The public
+`zune_hd_art_enroll_artist` nonzero-GUID refusal is unchanged.
+
+One SetObjectPropValue changed DA97 from
+`52810ee7-7593-462e-b0a8-6df8307b1edb` to
+`2de9658f-b8c2-4bb8-b3f5-eae5ea2b8efb`. Exact readback succeeded. A checked
+CleanDataStore (`0x9108`) was accepted, then the connection was closed. A new
+connection served the replacement catalog with eight visibly marked REVISION TWO
+JPEGs, new thumbnail/gallery UUIDs and a nonempty replacement biography. Its READY
+callback only revalidated the unchanged artist snapshot with the intended new
+catalog GUID. It made no object writes.
+
+**Observed result:** all eight distinct images, including main background and
+thumbnail, and the biography were requested and fully acknowledged. Public serve
+returned OK, network closed, safe-to-continue true and no uncertainty. There were
+47 HTTP requests, one request/ACK per image and one biography request/ACK. All
+images completed after approximately 17.9 seconds; safe closure completed after
+approximately 21.2 seconds. The public completed-content idle-FIN path ran. The
+trace had 363 matched PTP command/response pairs inside the tunnel, no overlap,
+missing close response or failed PTP response, and zero capture drops. Apply
+capture contained exactly one property write and one reindex; serving contained
+no create/delete/property/reference writes or media sends.
+
+After another reconnect, all twelve songs again matched exactly. Ninety-nine
+snapshot files were identical, including complete object inventory, song/album
+persistent IDs and references. The remaining artist snapshot differed only in
+its intended DA97 bytes. Artist handle, persistent ID, name, filename and DA99
+were unchanged. The new routing GUID is retained for physical visual inspection;
+the journal preserves the original. This is the first observed full replacement
+**delivery without recreating the artist or resending music**. Physical display
+of the changed Now Playing background and biography still requires confirmation.
+
+This validates the sequence as a whole on one synthetic artist. It does not
+isolate whether reindex, reconnect, fresh GUID, or their combination caused the
+refresh, and does not prove same-catalog-ID cache invalidation or arbitrary
+firmware support. The earlier within-one-session temporary GUID test restored
+the original before reindexing, so it did not test this sequence. Reconnect after
+CleanDataStore opened directly for serving; other audit/initial connections still
+needed the existing ten-second OpenSession reset/retry.
+
+### B: replace the artist metadata while keeping existing songs and albums
+
+Target: `Zuuned Large Wire Test 1`, old artist 134218975, album 100664547 and
+track handles 16779055 through 16779066. Before any writes, the harness verified
+all twelve payloads (128,702,980 bytes), the album's exact ordered track references,
+and saved the original artist snapshot. A complete inventory of 1,014 objects
+across six formats read each object's format, consulted advertised supported
+properties and read every advertised DAB9 artist reference. Exactly the expected
+album and twelve tracks referenced the target. No other incoming DAB9 reference
+was allowed. The complete map was revalidated immediately before mutation.
+
+An isolated duplicate-name creation used the original artist filename/name and
+parent with a fresh catalog GUID, producing artist 134218978 with a different
+persistent identity. The production name-reuse API was not bypassed or changed;
+the experimental harness used an explicit journaled SendObjectPropList and
+zero-byte SendObject commit. Thirteen journaled DAB9 property writes moved the
+existing album and tracks to the new artist, with exact readback after each.
+A second complete map proved that every other object/reference was unchanged
+and nothing still referenced the old artist via DAB9.
+
+The harness then stopped **before deletion**: GetObjectHandles scoped to the old
+artist as a parent returned `0x201A` (InvalidParentObject), because an artist
+metadata object is not a folder. This was a definite protocol refusal, not a
+transport timeout. The journal and both artist entries were retained at that
+point. A revised resume gate was prepared to inspect ParentObject on the complete
+inventory instead of issuing the unsupported child-list query. On reconnect,
+revalidation found the old artist handle already absent (`0x2009`), so the resume
+gate again stopped before any write. **No host DeleteObject was sent.**
+
+A new read-only audit proved the full inventory had returned to 1,014 entries:
+exactly old artist 134218975 was absent and new artist 134218978 was present.
+Exactly thirteen DAB9 values changed to the new handle; the other 1,000 saved
+inventory/reference rows were byte-identical. All twelve original track handles,
+exact audio bytes and ordered album references survived. This is evidence of
+firmware pruning an unreferenced old artist across the connection boundary;
+the exact trigger/timing was not captured and is not a universal pruning contract.
+The earlier scoped-parent refusal and subsequent absent-handle refusal remain
+recorded test outcomes, not hidden successful calls.
+
+Serving the new identity then delivered all eight images and the replacement
+biography: 15 HTTP requests, one request/ACK for each image and biography, public
+status OK, clean network closure and safe-to-continue with no uncertainty. Images
+completed after approximately 12.4 seconds; closure completed after approximately
+15.7 seconds. The tunnel capture contained 187 matched PTP command/response pairs
+with no overlap, failed response or pending close. All three captures (replacement,
+resume inspection and serving) reported zero dropped packets. The replacement
+capture contains one artist creation, its zero-byte metadata commit and thirteen
+property writes, **no audio upload and no object deletion**. Serving did not write
+MTP object metadata.
+
+This adapted Xune-style metadata replacement worked without resending music, but
+changed the persistent artist identity and encountered automatic old-object
+pruning. It is more invasive than experiment A and requires explicit graph and
+recovery planning; it is not a reason to delete user artist entries automatically.
+The original Xune retrofit skipped already populated GUIDs, whereas this
+explicitly authorized synthetic experiment started from a populated identity.
+Physical replacement-artwork display remains unverified for B as well as A.
+
+Recommendation from these two samples: prioritize an explicit, journaled
+same-artist refresh operation using the successful A sequence. Preserve provider
+identity separately from local routing/cache identity. Before app integration,
+repeat visual/persistence checks and add software failure/recovery tests for the
+new nonzero-ID transition; do not weaken the ordinary enrollment API or claim a
+same-ID cache invalidation mechanism. Keep metadata replacement as a separately
+reviewed fallback, not a silent default.
+
+Final B persistence audit, after artwork serving and another fresh connection:
+the full 1,014-row inventory/reference map was byte-identical to the already
+verified post-replacement map. All twelve original MP3 payloads again matched
+exactly. The replacement artist snapshot still matched its recorded persistent
+identity and intended GUID. This last reconnect opened directly without the
+OpenSession reset/retry; earlier B connections needed it. Evidence is
+`b-final-audit-run/` and `b-final-map.bin`. The private experiment leaves both
+updated synthetic artists available for user inspection; no production changes,
+public release or push was performed.
+
+## October 22: seven existing real artists, preserve-object refresh
+
+The user requested a larger preserve-artist-object trial. This test used the
+same private `feature/hd-artwork-automatic` checkout, libzune HEAD
+`df0adc66738aca5ba7d21a850bf5d15030668220` plus the recorded pre-existing dirty
+changes. Executable/archive hashes, fixture manifests, journals and captures are
+under the app's ignored `build/hd-art-evidence/refresh-seven-2026-10-22/`.
+The connected Pavo was USB `045e:063e`, bus 1, address 46. Zuuned was closed;
+each CLI owned USB serially. No production implementation or public API changed.
+
+**Result: one of seven artists received the replacement images. This does not
+validate bulk refresh, and qualifies the earlier successful synthetic sample.**
+
+| Existing artist | Artist handle | Replacement images ACKed | Final catalog binding |
+| --- | --- | --- | --- |
+| Adele | 134217776 | 8/8 | New experimental GUID retained |
+| Avenged Sevenfold | 134217778 | 0/8, including a second session | Original GUID restored |
+| Artist C | 134217780 | 0/6 | Original GUID restored |
+| Billie Eilish | 134217783 | 0/8 | Original GUID restored |
+| Breaking Benjamin | 134218964 | 0/8 | Original GUID restored |
+| Artist L | 134218966 | 0/8 | Original GUID restored |
+| Halestorm | 134218967 | 0/8 | Original GUID restored |
+
+All seven had existing nonzero DA97 values. That alone does not establish
+previous artwork storage or display. The app had exact prior delivery receipts
+for Breaking Benjamin, Artist L and Halestorm. There was no new physical-screen
+confirmation of the initial or final artwork in this experiment.
+
+### Fixture and mutation boundaries
+
+Each replacement selected a different photograph from that artist's existing
+local provider cache. The actual `HdArtistArtStore::prepare` implementation made
+the 480-by-480 background, 160-by-120 thumbnail and bounded gallery JPEGs in an
+isolated evidence store. Source manifests and prepared hashes were retained.
+No creative image generation, new provider lookup or media-tag changes occurred.
+The cached biographies were empty and stayed empty; this is not a populated
+biography acceptance test.
+
+Before writes, a complete 1,014-object inventory recorded each advertised DAB9
+artist link, and all 29 artist identity snapshots were saved. The seven targets
+linked to 106 MP3s and 11 albums. The baseline read all 948,634,570 audio bytes
+and saved SHA-256 hashes, object identities, metadata and ordered album links.
+An early read-only harness attempt rejected the eight-byte ObjectSize value;
+the corrected bounded size reader completed the baseline before any mutation.
+
+An isolated harness allowed only these seven exact handle/name pairs. Each
+transition required the original persistent identity, serial, storage, name,
+filename, DA99 and DA97, a collision check and an fsynced preimage/intended-GUID
+journal. The production zero-only enrollment guard was not weakened. Offline
+checks rejected mismatched handles, names, persistent IDs and stale GUIDs.
+The sequence was one guarded DA97 assignment, checked CleanDataStore, disconnect,
+reconnect and a bounded 60-second public API serve. READY only checked identity.
+
+Adele completed with status OK, all eight image roles acknowledged, 44 HTTP
+requests, safe network closure and no transport uncertainty. Its background was
+requested and ACKed twice. Images completed at about 25.8 seconds; the final
+result arrived about 46.8 seconds after serving began. The retained catalog GUID
+is `eed71882-0c75-4d6c-bd5e-199cc25e178e`. Display remains a user hardware gate.
+
+The other six each completed their observation window with **zero HTTP requests**,
+status PARTIAL, closed network, safe-to-continue and no uncertainty. This is not
+an image-send failure or successful refresh. Avenged Sevenfold's first trace
+shows CLIENT/CLIENTSERVER, both LCP/IPCP directions and a TCP SYN/SYN-ACK/ACK to
+the proxy, followed by no HTTP. A second fresh session several minutes later,
+without another GUID write, also received no requests. After reviewing this
+clean idle outcome, the remaining independent samples were tested once each.
+Each unsuccessful target then had its original GUID restored with exact guarded
+readback and checked reindex. No indefinite retry or artist recreation occurred.
+
+### Cross-artist requests expose a responder limitation
+
+Adele's session also requested the **old** catalog IDs of Artist V, Avenged
+Sevenfold, Artist R and Artist C. Captured complete HTTP fragments show 404
+responses for these other artists' overview/background/gallery/biography routes.
+Additional 404s covered album/track/similar-artist routes, including Adele's.
+The private fragment observation records 32 visible 404 responses; it is not a
+complete TCP reassembler and does not claim a complete response tally.
+
+This matches the current code: `hdis_catalog_route` in `src/hd/hd_image_server.h`
+routes one `s->guid` and its image IDs; `hdis_accept_request` returns 404 for an
+unmatched route. The HD's work queue spans more artists than one API invocation.
+Later zero-request windows are observed; negative caching, a firmware retry
+delay or catalog scheduling as their cause remain hypotheses. The experiment
+does not isolate which mechanism suppressed later requests.
+
+The next controlled experiment should prepare a bounded multi-artist catalog
+before opening the network session, route requests by exact GUID, and measure
+unknown requests and per-artist ACKs separately. Use all relevant cached original
+catalogs as well as explicitly staged replacements. Do not send one artist's
+images as another artist's fallback. Establish delivery under existing identities
+and a clean session boundary before another bulk GUID-change trial. Treat a
+requested-but-incomplete asset differently from a healthy zero-request session;
+neither is a successful refresh. No such multi-artist implementation was added here.
+
+### Capture, recovery and remaining gates
+
+All 21 mutation/serve captures completed without packet drops. Their only MTP
+metadata mutations were 13 DA97 assignments (seven changes, six restorations)
+and 13 checked reindexes. There were no object creations, DeleteObject commands,
+media uploads or reference rewrites. All eight artwork sessions had correlated
+tunnel open/close responses `[0, 0, 2]`, no overlapping transactions and no failed
+PTP responses inside the tunnel. Initial OpenSession timeouts and the existing
+automatic reset/retry still occurred on several connections; these remain a
+separate unresolved connection issue.
+
+The first clean PARTIAL session exposed a harness-only teardown predicate that
+dropped USB without CloseSession despite the safe result. It was corrected for
+the second session and subsequent tests; the second session still received no
+requests. There was no uncertain write or unclosed PPP tunnel in that attempt.
+
+Final reconnection preserved the entire 1,014-row inventory/reference map.
+All 29 saved artist snapshots matched exactly except Adele's intended DA97;
+the other six target snapshots matched their original bytes in full. Restoring
+a GUID does **not** prove the firmware retained or restored its cached images.
+Three matching app delivery receipts were moved to the private evidence backup,
+so their old success records cannot incorrectly suppress future artwork work.
+Other receipts, library files and user artwork choices were preserved.
+Physical appearance, old-cache retention and playback still require inspection
+on the device; a generic existing-artist refresh is not ready for app integration.
+
+The final independent media audit also completed: all 106 audio SHA-256 hashes
+matched the baseline across 948,634,570 bytes, all 11 ordered album reference
+lists matched, and all 937 saved inventory/property/hash files were identical.
+The 2,553 command/response pairs inside the eight captured tunnel sessions were
+fully correlated. The HD was left disconnected from the CLI, with Adele's new
+catalog retained for visual inspection and the other six original bindings
+restored. These readback results prove media/identity preservation, not image
+cache preservation or physical rendering.
+
+
+## October 22: portable multi-catalog responder and labelled refresh cards
+
+A follow-up isolated prototype was tested against the same Zune HD. Source base
+was `df0adc66738aca5ba7d21a850bf5d15030668220` plus the existing private working
+tree; the private provenance file records dirty states and archive/executable
+hashes. Production source and the public API were not changed for this test.
+Evidence is in the ignored `build/hd-art-evidence/multi-catalog-2026-10-22/`
+directory of the app checkout. Captures include authentication traffic and must
+not be published.
+
+The prototype keeps the existing portable PPP/TCP implementation and one
+16-flow TCP table. A bounded, frozen catalog table selects the exact catalog or
+image GUID; each response retains its owning catalog for per-artist request and
+ACK attribution. Duplicate catalog and image IDs are rejected before opening
+USB. The prototype uses full server structs for catalog storage, so its memory
+layout is not a proposed production layout. The existing 2,533 responder checks
+and 206 additional multi-catalog checks passed with ASan/UBSan, including
+interleaved flows, reverse completion, resets and future-ACK rejection.
+
+There were 23 available original artist catalogs. Seven selected artists had
+obvious diagnostic JPEGs: artist name, TEST 03, individual image role and a
+solid identifying color. Adele is blue, Avenged Sevenfold red, Artist C brown,
+Billie Eilish green, Breaking Benjamin purple, Artist L teal and Halestorm orange.
+The other 16 catalogs retained their cached original image bytes. No artist or
+music object was removed, recreated or relinked. No DA97 writes were made.
+
+### Existing image IDs are part of the cache contract
+
+The first bounded session kept catalog GUIDs but assigned new thumbnail/gallery
+UUIDs to the test JPEGs. The firmware requested six **previous Adele gallery
+UUIDs** without fetching a new catalog first. All six returned 404 because the
+new fixture table did not retain those old image IDs. This was a fixture routing
+mistake, not proof of a transport problem. A service must retain assets referenced
+by previously served catalogs, or explicitly test same-ID replacement; merely
+keeping DA97 is not enough to preserve pending firmware image requests.
+
+The second fixture set reused each original per-role image UUID and original
+gallery count, with TEST 03 bytes for the seven selected artists. All 23 artist
+identities were checked live before servicing requests. The session remained
+idle for about 84 seconds before the first HTTP request, then served requests
+for several artists in the same PPP session:
+
+| Artist | Distinct JPEGs fully ACKed | Interpretation |
+| --- | --- | --- |
+| Billie Eilish | 8 / 8 | All labelled roles acknowledged under unchanged catalog and image IDs |
+| Breaking Benjamin | 7 / 8 | Labelled background, thumbnail and five gallery images acknowledged; sixth gallery response unacknowledged at shutdown |
+| blink-182 | 1 / 8 | Original cached background acknowledged; other image roles not requested |
+| Artist G | 0 / 8 | Original background requested near the deadline, not fully acknowledged |
+| Other 19 configured artists | 0 | No requests in this observation window |
+
+There were 40 HTTP requests and 11 unmatched album/track/similar-artist routes.
+No configured artwork route was reported unmatched in this second run. Three
+empty biography responses were acknowledged; these do not demonstrate biography
+content delivery. The diagnostic progress label `images-ack` included those
+biography responses, giving 19; the actual distinct JPEG total was **16**.
+Use final per-asset results rather than that aggregate label.
+
+The 120-second experiment deadline arrived during active requests. The harness
+returned failure for requested-but-unacknowledged assets and stopped further
+writes. TCP timeout and capacity-refusal counters were zero, with eight peak
+flows. The tunnel closed with correlated successful responses and no uncertain
+transport flag, but a clean network close does not turn incomplete HTTP delivery
+into success. Do not classify this as a completed seven-artist refresh.
+
+Both artwork captures reported zero dropped packets. Across their tunnel
+intervals, all 701 and 1,342 command/response pairs were correlated, with no
+transaction overlap, failed response, MTP object upload or metadata mutation.
+After reconnection all 29 artist snapshots and the complete 1,014-object
+inventory/reference map were byte-identical to this experiment's baseline.
+The existing OpenSession timeout followed by automatic reset/retry occurred
+again during verification; that connection issue remains separate.
+
+### Consequences and next gate
+
+This demonstrates multi-artist delivery and some existing-ID re-fetching on real
+hardware. It does **not** prove reliable refresh of already cached backgrounds,
+physical display, cache persistence, or that the prior GUID change/restore tests
+had no influence on firmware scheduling. The device had already participated in
+those experiments. The user must inspect the green Billie Eilish and purple
+Breaking Benjamin TEST 03 cards on the HD. Five selected artists received no new
+labelled images in these sessions.
+
+Before another hardware run, separate the idle-start budget from a bounded
+active-transfer/drain budget. Record active response and pending ACK state at
+shutdown, and stop reporting all artist work complete merely because one catalog
+is done. Preserve a hard overall safety limit and explicit partial outcomes;
+never extend deadlines indefinitely. Retain old catalog/image mappings for
+pending requests. Validate these changes offline before another captured run.
+Keep this prototype outside the application until its lifecycle, identity and
+physical-display gates pass.
+
+The final independent media audit passed as well: all 106 audio payload hashes
+(948,634,570 bytes), 11 ordered album reference lists and 937 saved
+inventory/property/hash files matched the prior baseline exactly. The CLI
+released USB after verification. No new app delivery receipts were written,
+and the selected artists had no remaining matching success receipts to retire.
+
+
+## October 22: TEST 04 backgrounds and album covers, separate image roles
+
+The user confirmed seeing the previous labelled images. The assistant then
+misinterpreted a request about background photos as also requesting album-cover
+replacement. The user subsequently clarified that the target was the artist
+background behind Now Playing, not album covers. The album-cover writes below
+were an assistant error and were later restored from exact backups, as recorded
+in the following retry section. The initial report confirms some TEST 03 display,
+not a role-by-role or seven-artist display audit.
+
+The next isolated fixtures are deterministic TV color-bar JPEGs labelled
+ZUUNED TEST CHANNEL, TEST 04, artist name and BACKGROUND or ALBUM COVER. Album
+cards also include the full album title. These are native Qt-generated diagnostic
+assets. Seven selected backgrounds are 480x480; the eleven existing albums use
+240x240 covers, matching the HD's declared representative-sample dimensions.
+The responder retains original thumbnail/gallery image IDs and original bytes,
+so it can restore previous labelled extras if the firmware requests them. That
+configuration alone does not prove a cached gallery has been restored.
+
+Private evidence and exact original cover backups are under the app checkout's
+ignored `build/hd-art-evidence/channel-test-04-2026-10-22/`. Every original
+RepresentativeSampleData (0xDC86) property was saved intact, including its AUINT8
+count. Halestorm originally had a zero-length sample. All other original samples
+were nonempty. Before writing, the harness checked the same device, complete
+artist snapshots, album storage/parent/format/name/filename/persistent ID/artist
+reference and ordered track references against the prior verified baseline.
+
+All eleven reviewed album objects accepted `zune_brand` and exact DC86 JPEG
+readback, with the other identity properties and ordered track lists unchanged.
+The harness durably saved each intended JPEG before its write. All eleven writes
+returned 0x2001 and a single checked CleanDataStore was accepted safely. This
+replaces the actual MTP album cover; it does not modify embedded music-file art,
+local library covers, artist gallery assets or music payloads. Physical rendering
+of the new TEST 04 album cards is a separate user check.
+
+
+The TEST 04 background attempt did not reach the artwork callback. After the
+ordinary initial OpenSession timeout and built-in reset/retry, the HD entered
+warm PPP startup, sending seven stale frames. The host sent one fresh LCP
+request, but neither LCP nor IPCP completed within the 360-second hard deadline:
+`client=0/0 ppp=1 lcp=0/0 ipcp=0/0 warm=1/7`. There were zero HTTP requests,
+zero JPEG acknowledgments and no new artist-background or gallery writes.
+The tunnel closed safely (`clean=1`, `uncertain=0`); all 1,440 observed PTP
+command/response pairs were correlated with no overlap or failed response.
+The capture had zero drops. Do not call this an image-decode failure or claim
+that TEST 04 backgrounds or original galleries were delivered.
+
+Capture inspection confirmed that the entire album-apply run's mutations were
+exactly eleven DC86 assignments to the selected album handles and one reindex.
+The backup and background runs had no MTP metadata mutations, object creation,
+deletions, media uploads or reference changes. The standalone session keeps
+original catalog/image IDs. Its larger deadline and idle/drain checks do not
+solve a failed warm-start negotiation; use a physical reconnect as the next
+recovery gate, and keep negotiation and active-delivery time budgets distinct.
+
+The final read-only reconnect verified all eleven TEST 04 covers byte-for-byte,
+all 29 original artist snapshots unchanged, and identical 1,014-object inventory
+and artist references. All 106 music SHA-256 hashes (948,634,570 bytes), eleven
+ordered album reference lists and 937 saved metadata/hash files matched the
+previous baseline exactly. USB was released for physical cover inspection.
+The background replacement and prior-gallery restoration remain pending.
+
+
+## October 22: original album covers restored; background-only retry
+
+The user clarified that the intended diagnostic target was the artist background
+behind Now Playing. The previous eleven album representative-sample writes were
+an assistant misunderstanding. This retry restored all eleven original raw DC86
+properties after backup-hash, live-identity, reference and current-byte checks.
+Each write was durably journalled and immediately read back exactly. Halestorm's
+original empty sample was restored too. The single checked CleanDataStore was
+accepted (0x2001, safe). No artist object or music file was deleted/recreated.
+
+The next standalone session retained existing catalog/image IDs, offered TEST 04
+color bars only for main backgrounds, and offered original thumbnail/gallery
+bytes. It served 23 catalogs. Unlike the preceding warm startup, this attempt
+completed fresh client/LCP/IPCP negotiation and reached READY. It still required
+the initial OpenSession timeout and built-in reset/retry. No physical replug was
+observed, and this success does not establish why the earlier warm state failed.
+An isolated 60-second negotiation deadline used the normal cleanup path; 297
+ASan/UBSan checks passed, including a warm-idle deadline. The deadline did not
+trigger on hardware and is not a demonstrated negotiation fix. Production code
+was not changed by this experimental bound.
+
+TEST 04 background full-response ACK counts were Billie Eilish 1/1, Breaking
+Benjamin 1/1, Artist L 2/2 and Halestorm 2/2. Adele, Avenged Sevenfold and Ben
+Caplan made no background request. Adele's six original galleries were ACKed;
+Billie/Breaking also ACKed their six original gallery images. Billie/Breaking
+thumbnails were not requested, so earlier TEST 03 thumbnails may remain.
+Artist L/Halestorm ACKed original thumbnails and all six gallery images. Their
+biography replies were empty fixture responses, not populated biographies.
+Actual background/gallery rendering remains a separate physical check.
+
+Overall there were 86 HTTP requests, 19 unmatched routes, 42 distinct JPEGs
+ACKed (46 image response ACKs counting repeats), and six biography ACKs. Peak
+connections were eight, with no reported server timeout or capacity failure.
+Artist F and Artist T each requested their original background twice,
+but only one response each reached full ACK. The harness therefore exited 1:
+**partial delivery, clean network close**, not complete seven-artist refresh.
+No further mutation run followed this incomplete result.
+
+The network ended with `result=0 ready=1 clean=1 uncertain=0`, LCP/IPCP 1/1 and
+`warm=0/0`. Capture analysis found 3,924 paired tunnel commands, no overlaps or
+failed responses, accepted open/close `[0,0,2]`, and approximately 0.72-second
+maximum observed PPP poll gap. All restore/background/audit captures covered
+their commands and had zero drops. MTP mutations were exactly the eleven cover
+restorations plus one reindex; background serving and the final audit had none.
+
+The final read-only connection verified all eleven original album samples
+persisted, all 29 artist snapshots were unchanged, and the 1,014-object inventory
+and reference graph matched the prior attempt's baseline. All 106 audio hashes
+(948,634,570 bytes), eleven ordered album lists and 937 saved metadata/hash files
+matched: zero added, removed or changed. The retained experimental Adele GUID
+is part of that baseline; this is not a rollback of all earlier experiments.
+USB was released at 03:49 UTC October 23 (22:49 local October 22).
+
+Private evidence: `build/hd-art-evidence/background-retry-2026-10-22/`, including
+run captures, raw restore intents, `capture-audit.json`, `verification.json`,
+`media-verification.json`, source/binary `provenance.json` and `media-after/`.
+See [the complete session handoff](HD_ARTWORK_HANDOFF_2026-10-22.md) for exact
+handles, earlier A/B findings, backup locations, recovery boundaries and next
+physical display checks. Nothing from these isolated harnesses was pushed or
+integrated into the GUI in this retry.
+
+
+## October 22 GUI reproduction: the eleventh stream open
+
+The 07:28 CDT remaining-library reproduction (606 songs through the GUI,
+`dd70db9` plus the private working tree) did not freeze the HD; it reconnected
+normally at 11:08 after a physical replug. After the uploads the album step ran
+one catalog session per artist on the same MTP connection. The private capture
+(`build/hd-art-evidence/root-check/reproduction-2026-10-22/`, zero drops) shows:
+
+| Open | Gap after previous close | Reply |
+| --- | --- | --- |
+| 1 (Billie Eilish) | first | `0x2001 (0,0,2)` |
+| 2–10 (nine new artists) | 0.22–0.61 s | `0x2001 (0,0,2)` |
+| 11 (Artist S) | 0.39 s | `0x2001 (0,65536,2)` |
+
+Billie Eilish (cached) received 45 HTTP requests, none for the artist's eight assets, and
+the session used the full 240 s budget. The nine new artists acknowledged every
+configured asset (2/2 or 8/8) in 12–45 s each. libzune treated the eleventh
+reply as uncertain transport: no stream close, no CloseSession, and the worker
+stopped the remaining 21 of 33 album buckets (347 uploaded songs without album
+objects). The twelve-cycle soak that evening answered every open `(0,0,2)`, but
+those sessions carried no HTTP traffic. The `65536` parameter's meaning, and
+whether the stream was actually open, are unknown.
+
+libzune now closes the stream after such a reply and reports
+`tunnel-open-unexpected` without transport uncertainty when the close is
+accepted (see [the API guide](HD_ARTWORK_API.md)); the app skips later sessions
+in that run and still creates every album. Neither has run on hardware yet.
+
+## October 23: the HD's own Unknown Album and the album repair
+
+The reproduction's 340 album-less songs were not orphans in MTP terms. The Zune
+HD had filed them under an album object of its own, "Unknown Album" by "Unknown
+Artist" (handle `0x060004D4`, the GetObjectInfo `0x2002` seen at every connect
+since). Their tags read back "Unknown Artist", "Unknown Album", "Unknown Genre"
+and track 0; titles, durations and sizes survived. Two test-only songs uploaded
+without an album joined that firmware album within the same session, and one
+given a real album left it.
+
+libzune's strict orphan check now ignores references from album objects that
+refuse GetObjectInfo, and `zune_rewire_track` restores genre and track number.
+Zuuned rebuilds only songs it recorded sending (item ID plus exact title). A
+record for the 340 songs was built from the reproduction's send log by upload
+order (all titles exact), and one repair-only GUI sync rebuilt all 21 albums.
+Afterwards each song was in exactly one real album with its album tag and
+artist link, and every recorded genre and track number was back; the firmware
+had removed its Unknown Album. Seven artist objects were added, six of which
+received complete picture sets; no baseline object was lost and no artist name
+is repeated. Evidence (private):
+the session scratchpad and the app's `album-repair/` record.

@@ -2,8 +2,10 @@
 #include "LibraryDb.h"
 #include "VideoNaming.h"
 #include "AudioCopyFingerprint.h"
+#include "AudioHeader.h"
 
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFile>
 #include <QRegularExpression>
@@ -49,7 +51,8 @@ static const QSet<QString> &photoExtensions() {
 
 namespace {
 
-constexpr int musicParserVersion = 1;
+// 2: files that no longer begin with audio are damaged, never songs.
+constexpr int musicParserVersion = 2;
 
 struct WorkItem {
     QString filepath;
@@ -58,6 +61,7 @@ struct WorkItem {
     qint64 mtimeNs = 0;
     qint64 ctimeNs = 0;
     bool isNew = true;
+    bool unchangedSinceProbe = false;  // same stats as the stored song
 };
 
 bool fingerprint(const QString &path, WorkItem &out) {
@@ -84,7 +88,7 @@ bool accessibleDirectory(const QString &path, struct stat *identity = nullptr) {
 }
 
 struct FolderMetadata { QString artist, album; int disc = 0; };
-struct TrackResult { LibTrack track; QString error; };
+struct TrackResult { LibTrack track; QString error; bool damaged = false; };
 
 QString normalizePath(QString p) {
     while (p.size() > 1 && p.endsWith(QLatin1Char('/')))
@@ -151,6 +155,13 @@ TrackResult resolveTrack(const WorkItem &work, const QSet<QString> &roots) {
 
     ZuneMetadata meta {};
     if (zune_probe(work.filepath.toUtf8().constData(), &meta) == 0) {
+        // FFmpeg can "read" a file by its extension alone and decode from the
+        // first frame it finds: a damaged song would sync without its start.
+        const QString damage = AudioHeader::damageReason(work.filepath, qint64(meta.duration_ms));
+        if (!damage.isEmpty()) {
+            zune_free_metadata(&meta);
+            return {{}, damage, true};
+        }
         if (meta.title) t.title = QString::fromUtf8(meta.title).trimmed();
         if (meta.artist) t.artist = QString::fromUtf8(meta.artist).trimmed();
         if (meta.albumartist) t.albumartist = QString::fromUtf8(meta.albumartist).trimmed();
@@ -163,6 +174,9 @@ TrackResult resolveTrack(const WorkItem &work, const QSet<QString> &roots) {
         zune_free_metadata(&meta);
     } else {
         zune_free_metadata(&meta);
+        const QString damage = AudioHeader::damageReason(work.filepath, 0);
+        if (!damage.isEmpty())
+            return {{}, damage, true};
         return {{}, QStringLiteral("Could not read this song. The next scan will retry.")};
     }
     WorkItem after;
@@ -207,6 +221,59 @@ TrackResult resolveTrack(const WorkItem &work, const QSet<QString> &roots) {
     return {t, {}};
 }
 
+// Bump when the video filename rules change, so names stored under the
+// old rules are read again (v2, 2026-11-03: "S02 E11" decoded as season 1).
+constexpr const char *kVideoNamesRevision = "video_names_v2";
+
+// The walk below re-reads only changed files, so a new rule would never
+// reach the rows already stored. Parsing needs only the stored path and
+// its watch folder's type: this also runs while a share is offline.
+// Videos under no current watch folder are left as they are.
+bool reparseStoredVideos(LibraryDb &db, const QVector<WatchFolder> &videoRoots) {
+    const auto index = db.videoPathIndex();
+    if (!db.begin()) return false;
+    for (auto it = index.constBegin(); it != index.constEnd(); ++it) {
+        QString type;
+        qsizetype longest = -1;
+        for (const WatchFolder &root : videoRoots) {
+            const QString prefix = root.path.endsWith(QLatin1Char('/'))
+                ? root.path : root.path + QLatin1Char('/');
+            if (it.key().startsWith(prefix) && prefix.size() > longest) {
+                type = root.type;
+                longest = prefix.size();
+            }
+        }
+        if (longest < 0) continue;
+        const auto parsed = VideoNaming::parseIdentity(it.key(), type);
+        if (!parsed.category.isEmpty()
+            && !db.updateVideoParse(it.value().first, parsed.series, parsed.season,
+                                    parsed.episode, parsed.category)) {
+            db.rollback();
+            return false;
+        }
+    }
+    if (!db.setSyncMarker(kVideoNamesRevision)) {
+        db.rollback();
+        return false;
+    }
+    return db.commit();
+}
+
+// Bump when the matcher answers episodes better, so every matched episode
+// is looked up once more (v1, 2026-11-11: the filename's title first,
+// seasons TMDB lists only in an episode group or numbers on from the
+// season before).
+constexpr const char *kVideoEpisodeLookupRevision = "video_episode_lookup_v1";
+
+bool requeueEpisodesOnce(LibraryDb &db) {
+    if (!db.begin()) return false;
+    if (!db.requeueMatchedEpisodes() || !db.setSyncMarker(kVideoEpisodeLookupRevision)) {
+        db.rollback();
+        return false;
+    }
+    return db.commit();
+}
+
 } // namespace
 
 // ── Scanner ──
@@ -247,6 +314,20 @@ void LibraryScanner::scan() {
 
     int tracksAdded = 0, tracksUpdated = 0, photosAdded = 0;
 
+    // Progress reaches the window at most ten times a second (and at each
+    // new stage and the last item): one signal per file queued hundreds of
+    // thousands of events behind a busy window on a large library.
+    QElapsedTimer progressClock;
+    QString progressStage;
+    auto report = [&](const QString &stage, int current, int total, const QString &file) {
+        if (stage != progressStage || current >= total || !progressClock.isValid()
+            || progressClock.elapsed() >= 100) {
+            progressStage = stage;
+            progressClock.start();
+            emit progress(stage, current, total, file);
+        }
+    };
+
     // Video work item — hoisted to function scope so the single unified
     // processing pass (further down) can still see it after every walk
     // has run.
@@ -272,10 +353,15 @@ void LibraryScanner::scan() {
     // Music work (Phase 1 — serial prep: enumerate + stat + excluded +
     // mtime fast-path; user_edited protection lives in the upsert SQL).
     QVector<WorkItem> musicWork;
+    QHash<QString, QString> knownFailures;  // filepath -> last recorded error
     QHash<QString, QPair<quint64, quint64>> completedMusicRoots;
     {
         const auto index = db.trackProbeIndex();
         QSet<QString> retryPaths;
+        for (const auto &failure : db.musicProbeFailures()) {
+            const auto row = failure.toMap();
+            knownFailures.insert(row.value(QStringLiteral("filepath")).toString(), row.value(QStringLiteral("error")).toString());
+        }
         for (const auto &failure : db.musicProbeFailures())
             retryPaths.insert(failure.toMap().value(QStringLiteral("filepath")).toString());
         QSet<QString> seen;
@@ -304,11 +390,16 @@ void LibraryScanner::scan() {
                 WorkItem w;
                 if (!fingerprint(path, w)) continue;
                 const auto known = index.constFind(path);
-                if (known != index.constEnd() && !retryPaths.contains(path) && known->version == musicParserVersion
-                    && known->mtimeNs == w.mtimeNs && known->ctimeNs == w.ctimeNs
-                    && known->filesize == w.filesize)
+                // Rows older than probe fingerprints have only a size and an
+                // mtime in seconds; those then decide whether the file changed.
+                const bool unchanged = known != index.constEnd() && known->filesize == w.filesize
+                    && (known->mtimeNs || known->ctimeNs
+                            ? known->mtimeNs == w.mtimeNs && known->ctimeNs == w.ctimeNs
+                            : known->mtime == w.mtime);
+                if (unchanged && !retryPaths.contains(path) && known->version == musicParserVersion)
                     continue; // unchanged fast-path
                 w.isNew = (known == index.constEnd());
+                w.unchangedSinceProbe = unchanged;
                 musicWork.append(w);
             }
             struct stat finalRoot {};
@@ -321,6 +412,21 @@ void LibraryScanner::scan() {
     // ═══ Videos (filename-decode only; libav probe is DEFERRED to the
     //     app's probe consumer — SMB header reads are 200-500ms/file) ═══
     QVector<VideoWork> videoWork;
+    if (!videoRoots.isEmpty() && !m_cancel && !db.hasSyncMarker(kVideoNamesRevision)) {
+        if (reparseStoredVideos(db, videoRoots))
+            emit chunkCommitted(ChangedVideos);
+        else
+            fprintf(stderr, "[scanner] re-reading stored video names failed: %s\n",
+                    qPrintable(db.lastError()));
+    }
+    if (!videoRoots.isEmpty() && !m_cancel
+        && !db.hasSyncMarker(kVideoEpisodeLookupRevision)) {
+        if (requeueEpisodesOnce(db))
+            emit chunkCommitted(ChangedVideos);
+        else
+            fprintf(stderr, "[scanner] queueing episodes for another lookup failed: %s\n",
+                    qPrintable(db.lastError()));
+    }
     if (!videoRoots.isEmpty() && !m_cancel) {
         const auto index = db.videoPathIndex();
         const auto sizes = db.videoSizeIndex();
@@ -417,14 +523,26 @@ void LibraryScanner::scan() {
                         return resolveTrack(w, musicRoots);
                     }));
 
-            db.begin();
+            if (!db.begin())
+                fprintf(stderr, "[scanner] could not start saving songs: %s\n", qPrintable(db.lastError()));
             bool changed = false;
             for (int i = 0; i < resolved.size(); i++) {
                 if (!resolved[i].error.isEmpty()) {
+                    // An unchanged file found damaged was always damaged (an older
+                    // parser accepted it): it is not a song, so its entry goes and
+                    // returns once the file is replaced. A changed file can be in
+                    // the middle of a rewrite: it keeps its song, which sync refuses
+                    // until the file reads as audio again.
+                    if (resolved[i].damaged && chunk[i].unchangedSinceProbe
+                        && db.removeTrackAtPath(chunk[i].filepath))
+                        changed = true;
                     bool copyInvalidated = false;
                     db.recordMusicProbeFailure(chunk[i].filepath, resolved[i].error, &copyInvalidated);
                     changed |= copyInvalidated;
-                    fprintf(stderr, "[scanner] retry song '%s': %s\n", qPrintable(chunk[i].filepath), qPrintable(resolved[i].error));
+                    // Unchanged diagnostics are not logged again on every scan.
+                    if (knownFailures.value(chunk[i].filepath) != resolved[i].error)
+                        fprintf(stderr, "[scanner] %s '%s': %s\n", resolved[i].damaged ? "damaged song" : "retry song",
+                                qPrintable(chunk[i].filepath), qPrintable(resolved[i].error));
                     continue;
                 }
                 if (db.upsertTrack(resolved[i].track)) {
@@ -432,14 +550,17 @@ void LibraryScanner::scan() {
                     changed = true;
                     if (chunk[i].isNew) tracksAdded++;
                     else tracksUpdated++;
+                } else {
+                    // Not saved: the next scan finds it again as new work.
+                    fprintf(stderr, "[scanner] could not save song '%s': %s\n",
+                            qPrintable(chunk[i].filepath), qPrintable(db.lastError()));
                 }
             }
             db.commit();
 
             globalDone += n;
-            emit progress(QStringLiteral("music"), globalDone, grandTotal,
-                          chunk.last().filepath);
-            if (changed) emit chunkCommitted();
+            report(QStringLiteral("music"), globalDone, grandTotal, chunk.last().filepath);
+            if (changed) emit chunkCommitted(ChangedMusic);
             emit musicProbeFailuresChanged();
         }
     }
@@ -483,9 +604,8 @@ void LibraryScanner::scan() {
             db.commit();
 
             globalDone += n;
-            emit progress(QStringLiteral("videos"), globalDone, grandTotal,
-                          videoWork[off + n - 1].filepath);
-            emit chunkCommitted();
+            report(QStringLiteral("videos"), globalDone, grandTotal, videoWork[off + n - 1].filepath);
+            emit chunkCommitted(ChangedVideos);
         }
     }
 
@@ -500,9 +620,8 @@ void LibraryScanner::scan() {
                     photosAdded++;
             db.commit();
             globalDone += n;
-            emit progress(QStringLiteral("photos"), globalDone, grandTotal,
-                          photoWork[off + n - 1].filepath);
-            emit chunkCommitted();
+            report(QStringLiteral("photos"), globalDone, grandTotal, photoWork[off + n - 1].filepath);
+            emit chunkCommitted(ChangedPhotos);
         }
     }
 
@@ -551,7 +670,7 @@ void LibraryScanner::scan() {
         for (const LibTrack &track : sources) {
             if (m_cancel) break;
             lastCopyPath = track.filepath;
-            emit progress(QStringLiteral("checking copies"), copiesVisited++, copyTotal, lastCopyPath);
+            report(QStringLiteral("checking copies"), copiesVisited++, copyTotal, lastCopyPath);
             WorkItem before;
             if (!fingerprint(track.filepath, before)) {
                 if (!track.audioFingerprint.isEmpty())
@@ -575,7 +694,7 @@ void LibraryScanner::scan() {
         }
         if (!m_cancel && copyTotal > 0)
             emit progress(QStringLiteral("checking copies"), copiesVisited, copyTotal, lastCopyPath);
-        if (changed) emit chunkCommitted();
+        if (changed) emit chunkCommitted(ChangedMusic);
     }
 
     emit finished(tracksAdded, tracksUpdated, photosAdded);

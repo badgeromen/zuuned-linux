@@ -1,8 +1,25 @@
 # Tester release preparation
 
-**October 21 public update:** see [0.2.1 release notes](releases/RELEASE_0.2.1.md).
-The private candidate evidence below is retained with its original provenance.
-New binary checks belong to the 0.2.1 release manifest.
+**November 3 private candidate with video season names:** app `a6e1b3553375`
+with libzune `0aa8a233faeb` (0.3.0), from clean `feature/hd-artwork-automatic`
+snapshots (SHA256 `97a2dfdb…f5f0`). It adds "S02 E11" episode names and their
+one-time re-read to the October 29 candidate. It passes `ci/check.sh` (63
+steps), the packaging tests and the isolated runtime, photo-builder and
+copied-profile gates. On the copy of the user's real profile, 339 video rows
+were renumbered and nothing else changed. It is installed as the user's
+desktop app. No Zune was attached. See
+[the record](releases/TESTER_VIDEO_SEASONS_2026-11-03.md). Private test build;
+nothing was published.
+
+**October 29 private HD-artwork candidate:** app `7d4cc4b9fcb2` with libzune
+`f5c851f43c7a` (0.3.0), packaged from clean `feature/hd-artwork-automatic`
+snapshots (SHA256 `44cf4aa2…8b13b`). It passes `ci/check.sh` (61 steps), the
+packaging tests, the isolated runtime, photo-builder and copied-profile gates
+(the user's v9 library and spoken database), a full harness pass on the Zune HD
+and a packaged GUI test there: picture repair, a new artist pictured from its
+album cover, and removal through the device pages, with exact baselines. See
+[the record](releases/TESTER_HD_ARTWORK_2026-10-29.md). Classic models were
+not attached. Private test build; nothing was published.
 
 **October 21 private hardening candidate:** app `100527be8e22` with libzune
 `09fa9221fd5f` (0.3.0) is packaged from clean `hardening/0.3.0` snapshots.
@@ -87,8 +104,13 @@ scope; classic per-media storage discovery is deferred.
 Build the reviewed, committed source with its exact libzune pin:
 
 ```bash
-bash packaging/build-appimage.sh
+ZUUNED_UPDATE_FEED=github:badgeromen/zuuned-linux bash packaging/build-appimage.sh
 ```
+
+The feed makes the build update itself; private and development builds leave
+it out. After testing the exact AppImage, sign its update description with
+`tools/update-manifest.sh` and upload both `zuuned-update-<arch>.json` files to
+the draft release before publishing (see [AUTO_UPDATE.md](AUTO_UPDATE.md)).
 
 The builder refuses a dirty checkout by default. `ZUUNED_ALLOW_DIRTY=1` permits
 a clearly labeled development artifact; do not advertise it as a reproducible

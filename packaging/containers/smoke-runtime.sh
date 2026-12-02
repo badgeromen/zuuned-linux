@@ -102,6 +102,61 @@ SQL
     fi
     printf 'PASS: original customization keys, manual identity and art preserved; only discovery cache changes allowed.\n' >> "$report"
 }
+# Two one-time scanner passes (docs/VIDEO_TITLES.md), each only for an input
+# without its sync_state marker. video_names_v2 re-reads stored video names:
+# a renumbered row loses its episode details and is requeued. Then
+# video_episode_lookup_v1 requeues every matched episode (tmdb_cached 1 to 0,
+# its details kept until a lookup replaces them). A user-edited row never
+# changes, and sync_state gains only those markers. The gate has no network,
+# so no lookup can refill or replace details. Counts only in the evidence,
+# never names or paths. Both databases stay read-only.
+check_video_reread() {
+    local previous=$1 current=$2 report=$3 previous_sql summary
+    previous_sql=${previous//\'/\'\'}
+    summary=$(sqlite3 -readonly "$current" <<SQL
+ATTACH '$previous_sql' AS previous;
+PRAGMA query_only=ON;
+WITH
+names_before AS (SELECT count(*) AS n FROM previous.sync_state WHERE key='video_names_v2'),
+lookup_before AS (SELECT count(*) AS n FROM previous.sync_state WHERE key='video_episode_lookup_v1'),
+video_roots AS (SELECT count(*) AS n FROM previous.watch_folders WHERE type IN ('movies','tv','anime','all')),
+pairs AS (SELECT p.id, p.user_edited AS edited,
+ (p.series IS NOT n.series OR p.season IS NOT n.season OR p.episode IS NOT n.episode) AS renumbered,
+ (p.category IS NOT n.category) AS recategorized,
+ (p.episode_title IS NOT n.episode_title OR p.description IS NOT n.description
+  OR p.episode_tmdb_id IS NOT n.episode_tmdb_id OR p.episode_still IS NOT n.episode_still
+  OR p.episode_air_date IS NOT n.episode_air_date OR p.episode_rating IS NOT n.episode_rating
+  OR p.episode_runtime IS NOT n.episode_runtime) AS details_changed,
+ (p.tmdb_cached IS NOT n.tmdb_cached) AS cached_changed,
+ (p.tmdb_cached=1 AND n.tmdb_cached=0 AND COALESCE(p.user_edited,0)=0 AND p.tmdb_id>0
+  AND p.season>0 AND p.episode>0) AS requeued,
+ (n.episode_title='' AND n.description='' AND n.episode_tmdb_id=0 AND n.episode_still=''
+  AND n.episode_air_date='' AND n.episode_rating=0 AND n.episode_runtime=0 AND n.tmdb_cached=0) AS details_cleared
+ FROM previous.videos p JOIN main.videos n USING(id))
+SELECT 'renumbered_rows='||(SELECT count(*) FROM pairs WHERE renumbered)
+ UNION ALL SELECT 'recategorized_rows='||(SELECT count(*) FROM pairs WHERE recategorized)
+ UNION ALL SELECT 'requeued_rows='||(SELECT count(*) FROM pairs WHERE NOT renumbered AND requeued)
+ UNION ALL SELECT 'renumbered_rows_with_old_details='||(SELECT count(*) FROM pairs WHERE renumbered AND NOT details_cleared)
+ UNION ALL SELECT 'kept_rows_with_changed_details='||(SELECT count(*) FROM pairs WHERE NOT renumbered
+  AND (details_changed OR (cached_changed AND NOT (requeued AND (SELECT n FROM lookup_before)=0))))
+ UNION ALL SELECT 'changed_user_edited_rows='||(SELECT count(*) FROM pairs WHERE COALESCE(edited,0)<>0 AND (renumbered OR recategorized OR details_changed OR cached_changed))
+ UNION ALL SELECT 'changes_without_reread='||(SELECT CASE WHEN (SELECT n FROM names_before)=0 THEN 0 ELSE (SELECT count(*) FROM pairs WHERE renumbered OR recategorized) END)
+ UNION ALL SELECT 'missing_sync_state_rows='||(SELECT count(*) FROM (SELECT key,value FROM previous.sync_state EXCEPT SELECT key,value FROM main.sync_state))
+ UNION ALL SELECT 'unexpected_sync_state_rows='||(SELECT count(*) FROM (SELECT key,value FROM main.sync_state EXCEPT SELECT key,value FROM previous.sync_state)
+  WHERE NOT (key='video_names_v2' AND value='1' AND (SELECT n FROM names_before)=0)
+  AND NOT (key='video_episode_lookup_v1' AND value='1' AND (SELECT n FROM lookup_before)=0))
+ UNION ALL SELECT 'missing_marker='||(SELECT CASE WHEN (SELECT n FROM video_roots)>0
+  AND NOT (EXISTS (SELECT 1 FROM main.sync_state WHERE key='video_names_v2' AND value='1')
+       AND EXISTS (SELECT 1 FROM main.sync_state WHERE key='video_episode_lookup_v1' AND value='1')) THEN 1 ELSE 0 END);
+SQL
+    ) || { printf 'FAIL: video re-read comparison query failed.\n' > "$report"; return 1; }
+    printf '%s\n' "$summary" > "$report"
+    if grep -Eq '^(renumbered_rows_with_old_details|kept_rows_with_changed_details|changed_user_edited_rows|changes_without_reread|missing_sync_state_rows|unexpected_sync_state_rows|missing_marker)=[1-9]' "$report"; then
+        printf 'FAIL: video re-read changed more than the documented rows.\n' >> "$report"
+        return 1
+    fi
+    printf 'PASS: one-time video passes; renumbered rows cleared, matched episodes requeued with their details, user edits and every other column preserved.\n' >> "$report"
+}
 # Cached audio-copy evidence must be invalidated when its source no longer
 # matches the indexed stat fingerprint. Never permit a new/replaced audio hash.
 check_track_fingerprint_preservation() {
@@ -901,9 +956,16 @@ if [[ -n ${ZUUNED_UPGRADE_INPUT:-} ]]; then
             cat "$evidence/upgrade-customizations.txt" >> "$evidence/upgrade-preservation.txt"
             continue
         fi
+        if [[ $table == sync_state ]]; then
+            check_video_reread "$upgrade_input/library.db" "$upgrade_db" "$evidence/upgrade-video-reread.txt" \
+                || fail 'Copied profile changed videos or sync state beyond the one-time name re-read; see upgrade-video-reread.txt.'
+            cat "$evidence/upgrade-video-reread.txt" >> "$evidence/upgrade-preservation.txt"
+            continue
+        fi
         # Offline provider retries may change bookkeeping. Compare every old
         # column containing identity, art, order, playback or library content.
-        columns=$(sqlite3 -readonly "$upgrade_input/library.db" "SELECT group_concat('\"'||name||'\"',',') FROM pragma_table_info('$table') WHERE NOT ('$table'='artists' AND name IN ('fetch_attempts','last_fetch_at')) AND NOT ('$table'='videos' AND name IN ('lookup_attempts','last_lookup_at')) AND NOT ('$table'='tracks' AND name='audio_fingerprint');")
+        # The video name re-read columns are checked by check_video_reread.
+        columns=$(sqlite3 -readonly "$upgrade_input/library.db" "SELECT group_concat('\"'||name||'\"',',') FROM pragma_table_info('$table') WHERE NOT ('$table'='artists' AND name IN ('fetch_attempts','last_fetch_at')) AND NOT ('$table'='videos' AND name IN ('lookup_attempts','last_lookup_at','series','season','episode','category','episode_title','description','episode_tmdb_id','episode_still','episode_air_date','episode_rating','episode_runtime','tmdb_cached')) AND NOT ('$table'='tracks' AND name='audio_fingerprint');")
         changes=$(sqlite3 "$upgrade_db" "ATTACH '$upgrade_input_sql/library.db' AS previous; SELECT (SELECT count(*) FROM (SELECT $columns FROM main.\"$table\" EXCEPT SELECT $columns FROM previous.\"$table\")) + (SELECT count(*) FROM (SELECT $columns FROM previous.\"$table\" EXCEPT SELECT $columns FROM main.\"$table\"));")
         if [[ $changes != 0 ]]; then
             # Counts only: retain enough evidence to diagnose transient scanner
@@ -933,6 +995,7 @@ if [[ -n ${ZUUNED_UPGRADE_INPUT:-} ]]; then
         fi
         printf '%s: %s rows preserved\n' "$table" "$(sqlite3 "$upgrade_db" "SELECT count(*) FROM \"$table\";")" >> "$evidence/upgrade-preservation.txt"
     done < <(sqlite3 -readonly "$upgrade_input/library.db" "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;")
+    [[ -s $evidence/upgrade-video-reread.txt ]] || fail 'The video re-read columns were not compared.'
     settings_entries() {
         awk '/^\[/ { section=$0; next } /^[[:space:]]*[#;]/ { next } /^[^=]+=/ { print section "\t" $0 }' "$1"
     }

@@ -34,6 +34,9 @@
 /* ZuneDevice typedef — allows 'ZuneDevice *' in .c files without 'struct' keyword */
 typedef struct ZuneDevice ZuneDevice;
 
+/* Trusted sync session opened by zune_open_vault (vault.c). */
+enum { ZUNE_VAULT_NONE = 0, ZUNE_VAULT_OPEN = 1, ZUNE_VAULT_SEALED = 2 };
+
 struct ZuneDevice {
     /* Native PTP/MTP stack (replaces LIBMTP_mtpdevice_t) */
     zune_usb_handle_t usb;
@@ -67,12 +70,26 @@ struct ZuneDevice {
     /* Connection state */
     int hd_transport_uncertain;    /* Suppress CloseSession after HD framing loss. */
     int hd_art_active;             /* Reject nested public catalog sessions. */
+    int64_t hd_art_rest_until;     /* Next catalog session waits until then (ms clock). */
     int mtpz_authenticated;        /* Only set after a completed handshake */
+    int vault_state;               /* ZUNE_VAULT_*: sync session state (vault.c). */
     /* Set on one thread while a transfer polls them on another: access only
      * through ZUNE_FLAG_GET / ZUNE_FLAG_SET (ptp.h). */
     int disconnecting;
     int cancel_requested;  /* Set by zune_abort() */
+
+    /* artist/album inventory index */
+    /* Artist names (and HD catalog IDs) read on this connection; NULL means
+     * read every artist at the next lookup. Owned: src/hd/hd_artist_index.h,
+     * freed by zune_artist_index_invalidate (album.c). */
+    struct ZuneArtistIndex *artist_index;
 };
+
+/* Forget the connection's artist index (album.c): the next artist lookup
+ * reads every artist again. Files that may run without album.c (the
+ * single-file tests) call the inline artist_index_drop from
+ * src/hd/hd_artist_index.h instead; zune_sever frees it that way. */
+void zune_artist_index_invalidate(ZuneDevice *dev);
 
 /* An album, playlist or artist was created but its commit or track
  * references failed: delete the new object, keep zune_autopsy on the original

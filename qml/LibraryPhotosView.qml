@@ -183,23 +183,28 @@ Item {
     Component.onCompleted: refresh()
     Connections {
         target: LibraryService
-        function onLibraryChanged() { root.refresh() }
+        // Photos only: music refreshes during a scan must not re-read
+        // every photo album.
+        function onPhotosChanged() { root.refresh() }
     }
     // On-device badges track connects/purges/mid-sync sends. Gate on
     // the photo keys ACTUALLY changing — stateChanged fires constantly
     // (battery, storage, …) and each ungated refresh rebuilt every
     // delegate, redecoding every image: the "flash" on these tabs.
+    // Photo sends notify photosListChanged only (not stateChanged).
     property int _lastKeyCount: -1
+    function checkDevicePhotoKeys() {
+        const n = Object.keys(DeviceService.photoOnDeviceKeys).length
+                  + (DeviceService.connected ? 1 : 0)
+        if (n !== root._lastKeyCount) {
+            root._lastKeyCount = n
+            root.refresh()
+        }
+    }
     Connections {
         target: DeviceService
-        function onStateChanged() {
-            const n = Object.keys(DeviceService.photoOnDeviceKeys).length
-                      + (DeviceService.connected ? 1 : 0)
-            if (n !== root._lastKeyCount) {
-                root._lastKeyCount = n
-                root.refresh()
-            }
-        }
+        function onStateChanged() { root.checkDevicePhotoKeys() }
+        function onPhotosListChanged() { root.checkDevicePhotoKeys() }
     }
 
     readonly property var shownAlbums: (pivot === "Albums" ? childAlbums : albums)

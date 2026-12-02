@@ -11,6 +11,20 @@
 /* Six 128 KiB assets plus bounded retransmission/metadata need more than 512
  * segments. Artwork callbacks retain a hard packet cap and existing deadline. */
 #define HD_NETWORK_ART_SEND_MAX 8192
+#define HD_NETWORK_WARM_FRAME_MAX 16
+/* An artwork session is kept open past its duration while the HD is still
+ * requesting (the callback sets hold_until): up to three durations, at most
+ * 15 minutes, its outbound budget growing by one budget per duration held.
+ * A fixed 240 s cut an album-step session that also answered 13 other
+ * artists (202 requests, 4,536 sends) before its own artist was complete,
+ * and the HD did not start the next session (October 31). */
+#define HD_NETWORK_HOLD_FACTOR 3
+#define HD_NETWORK_HOLD_MAX_MS 900000
+#define HD_NETWORK_ART_SEND_HELD_MAX (HD_NETWORK_ART_SEND_MAX*HD_NETWORK_HOLD_FACTOR)
+/* A callback session whose link (IPCP both ways) is not up this long after
+ * the open ends early: that HD sat a whole 240 s session with PPP begun and
+ * LCP never answered (October 31, after a cut session). */
+#define HD_NETWORK_LINK_START_MS 30000
 
 typedef struct HdNetworkState HdNetworkState;
 typedef int (*HdNetworkSend)(void *, uint16_t, const uint8_t *, size_t);
@@ -30,6 +44,12 @@ struct HdNetworkState {
     int send_budget_exhausted;
     int callback_complete;
     int callback_transport_uncertain;
+    int64_t hold_until;  /* Callback: keep the session open until then (within the hold cap). */
+    int warm_start;
+    unsigned warm_discarded;
+    uint16_t last_protocol;
+    uint8_t last_control_code;
+    size_t last_packet_size;
     uint8_t frame[HD_NETWORK_FRAME_MAX];
     size_t frame_length;
     int frame_active, frame_escaped;
@@ -59,7 +79,7 @@ static uint16_t hd_network_checksum(const uint8_t *p, size_t n) {
 static int hd_network_emit(HdNetworkState *s, uint16_t protocol, const uint8_t *p, size_t n) {
     if (!s || !s->send || !p || !n || n>HD_NETWORK_FRAME_MAX-6) return -1;
     unsigned limit=s->send_limit?s->send_limit:HD_NETWORK_SEND_MAX;
-    if(limit>HD_NETWORK_ART_SEND_MAX)limit=HD_NETWORK_ART_SEND_MAX;
+    if(limit>HD_NETWORK_ART_SEND_HELD_MAX)limit=HD_NETWORK_ART_SEND_HELD_MAX;
     if(s->sends>=limit){s->send_budget_exhausted=1;return -1;}
     if(protocol!=0xc021 && protocol!=0x8021 && protocol!=0x80fd && protocol!=0x21) return -1;
     if(protocol==0x21 && (!s->local_ipcp || !s->peer_ipcp)) return -1;
@@ -72,12 +92,20 @@ static int hd_network_reply(HdNetworkState *s,uint16_t proto,const uint8_t *p,si
     memcpy(reply,p,n);reply[0]=code;
     return hd_network_emit(s,proto,reply,n);
 }
-static int hd_network_ip_summary(HdNetworkState *s,const uint8_t *p,size_t n) {
-    if(!s->local_ipcp || !s->peer_ipcp || n<20 || (p[0]>>4)!=4) return -1;
+static int hd_network_valid_ip(const uint8_t *p,size_t n) {
+    if(n<20 || (p[0]>>4)!=4) return -1;
     size_t header=(p[0]&15)*4u;
     if(header<20 || header>n || hd_network_be16(p+2)!=n ||
        hd_network_checksum(p,header)!=0 || (hd_network_be16(p+6)&0xbfff) || !p[8] ||
        memcmp(p+12,hd_network_peer_ip,4)) return -1;
+    const uint8_t *t=p+header;size_t remaining=n-header;
+    if(p[9]==6 && (remaining<20 || (t[12]>>4)*4u<20 || (t[12]>>4)*4u>remaining)) return -1;
+    if(p[9]==17 && (remaining<8 || hd_network_be16(t+4)!=remaining)) return -1;
+    return 0;
+}
+static int hd_network_ip_summary(HdNetworkState *s,const uint8_t *p,size_t n) {
+    if(!s->local_ipcp || !s->peer_ipcp || hd_network_valid_ip(p,n)) return -1;
+    size_t header=(p[0]&15)*4u;
     const uint8_t *t=p+header;size_t remaining=n-header;
     ++s->ipv4_packets;
     if(p[9]==6) {
@@ -100,6 +128,9 @@ static int hd_network_ip_summary(HdNetworkState *s,const uint8_t *p,size_t n) {
 }
 static int hd_network_packet(HdNetworkState *s,uint16_t protocol,const uint8_t *p,size_t n) {
     if(!s || !p || n>HD_NETWORK_FRAME_MAX-6) return -1;
+    s->last_protocol=protocol;
+    s->last_control_code=protocol==0x21 || !n?0:p[0];
+    s->last_packet_size=n;
     if(protocol==0x21) return hd_network_ip_summary(s,p,n);
     if(n<4 || hd_network_be16(p+2)!=n) return -1;
     if(protocol==0xc021) {
@@ -177,12 +208,40 @@ static int hd_network_frame(HdNetworkState *s) {
     uint8_t *p=s->frame;size_t n=s->frame_length,offset=0;
     if(n<4 || hd_tunnel_fcs(p,n)!=0xf0b8) return -1;
     n-=2;
+    int warm=s->warm_start && (!s->local_ipcp || !s->peer_ipcp);
     if(n>=2 && p[0]==0xff && p[1]==3) offset=2;
-    else if(!s->local_lcp || !s->peer_lcp) return -1;
+    else if(!warm && (!s->local_lcp || !s->peer_lcp)) return -1;
+    int full_address=offset==2;
     if(offset>=n) return -1;
     uint16_t proto=p[offset++];
     if(!(proto&1)) { if(offset>=n) return -1;proto=(uint16_t)(proto<<8)|p[offset++]; }
-    else if(!s->local_lcp || !s->peer_lcp) return -1;
+    else if(!warm && (!s->local_lcp || !s->peer_lcp)) return -1;
+    /* A reopened Pavo tunnel can begin with old, compressed PPP/IP traffic
+     * instead of CLIENT. Its previous negotiation is not ours. Validate the
+     * framing, discard bounded stale packets, and request a new LCP exchange.
+     * No IP payload reaches the responder until BOTH IPCP directions finish.
+     * LCP itself always retains its full address/control fields (RFC 1661). */
+    if(proto==0xc021 && !full_address) return -1;
+    const uint8_t *payload=p+offset;size_t length=n-offset;
+    s->last_protocol=proto;
+    s->last_control_code=proto==0x21 || !length?0:payload[0];
+    s->last_packet_size=length;
+    if(warm && (proto==0x21 ||
+       ((!s->local_lcp || !s->peer_lcp) &&
+        (proto==0x8021 || proto==0x80fd ||
+         (proto==0xc021 && length && (payload[0]==9 || payload[0]==10)))))) {
+        if(proto==0x21) { if(hd_network_valid_ip(payload,length)) return -1; }
+        else if(length<4 || hd_network_be16(payload+2)!=length ||
+                (proto==0xc021 ? length<8 : !payload[0] || payload[0]>6)) return -1;
+        if(s->warm_discarded>=HD_NETWORK_WARM_FRAME_MAX) return -1;
+        ++s->warm_discarded;
+        if(!s->host_lcp_sent) {
+            if(hd_network_emit(s,0xc021,hd_network_lcp_request,sizeof(hd_network_lcp_request))) return -1;
+            s->host_lcp_sent=1;
+            fprintf(s->out,"client-handshake\twarm-PPP; requesting fresh LCP/IPCP\n");
+        }
+        return 0;
+    }
     return hd_network_packet(s,proto,p+offset,n-offset);
 }
 static int hd_network_feed(HdNetworkState *s,const uint8_t *p,size_t n) {
@@ -203,6 +262,7 @@ static int hd_network_feed(HdNetworkState *s,const uint8_t *p,size_t n) {
     return 0;
 }
 /* Pavo was observed repeating CLIENT after CLIENTSERVER, before any PPP.
+ * Reopened streams can also start with a complete framed PPP exchange.
  * Poll payloads are a byte stream: preserve partial tokens and pass any first
  * HDLC flag plus its remainder intact to the existing strict PPP decoder. */
 typedef struct {
@@ -217,7 +277,8 @@ static int hd_network_startup_feed(HdNetworkState *s,HdNetworkStartup *startup,
     if(!s||!startup||(!data&&length)||length>65536||!reply)return -1;
     if(startup->ppp_started)return hd_network_feed(s,data,length);
     for(size_t i=0;i<length;++i){
-        if(data[i]==0x7e && !startup->client_bytes && startup->replies){
+        if(data[i]==0x7e && !startup->client_bytes){
+            s->warm_start=!startup->replies;
             startup->ppp_started=1;
             return hd_network_feed(s,data+i,length-i);
         }
@@ -261,32 +322,93 @@ static int hd_network_usb_send(void *ctx,uint16_t proto,const uint8_t *p,size_t 
                  !strcmp(probe->failure,"unexpected-response-parameters"))) probe->wounded=1;
     return result;
 }
+/* Control replies of one tunnel session, for the caller's log: the stream
+ * open and close and the mode end. Header values and counts only, never
+ * tunnel payloads. A count of zero means no complete reply arrived. */
+typedef struct {
+    int open_sent;
+    uint16_t open_response;
+    int open_count;
+    uint32_t open_reply[5];
+    int end_sent;
+    uint16_t end_response;
+    int close_sent;
+    uint16_t close_response;
+    int close_count;
+    uint32_t close_reply[5];
+    unsigned polls;
+    unsigned sends;
+    int64_t held_ms;      /* Time the session was kept open past its duration. */
+} HdNetworkControl;
+static void hd_network_control_take(const HdTunnelProbe *p,uint16_t *response,int *count,uint32_t reply[5]) {
+    *response=p->last_response;*count=p->last_count;
+    for(int i=0;i<5;++i)reply[i]=i<p->last_count?p->last_reply[i]:0;
+}
 /* Optional callback may serve bounded IPv4 requests entirely in-process. A
  * return1 requests completion;0 continues;-1 fails. No callback in plain probe.
  * Deadline bounds scheduling, not an in-flight USB transaction. */
-static int hd_network_probe_run_detail(ZuneDevice *dev,FILE *out,volatile sig_atomic_t *stop,
+static int hd_network_probe_run_control(ZuneDevice *dev,FILE *out,volatile sig_atomic_t *stop,
                                HdNetworkIPv4 callback,HdNetworkTick tick,void *context,
-                               int dns_to_host,unsigned duration_ms,int *transport_uncertain,int *network_clean,const char **failure_out) {
+                               int dns_to_host,unsigned duration_ms,int *transport_uncertain,int *network_clean,const char **failure_out,
+                               char *diagnostic,size_t diagnostic_size,HdNetworkControl *control) {
+    HdNetworkControl ignored;
+    if(!control)control=&ignored;
+    memset(control,0,sizeof(*control));
+    if(diagnostic && diagnostic_size)diagnostic[0]=0;
     if(failure_out)*failure_out="invalid-input";
     if(network_clean)*network_clean=0;
     if(transport_uncertain)*transport_uncertain=0;
     if(!dev||!out||duration_ms<1000||duration_ms>360000) return -1;
-    HdTunnelProbe p={dev,out,stop,0,0,0,"not-started"};
+    HdTunnelProbe p={dev,out,stop,0,0,0,"not-started",{0},0,0,{0},0};
     HdNetworkState state={0};state.out=out;state.send=hd_network_usb_send;state.send_context=&p;
     state.ipv4=callback;state.tick=tick;state.ipv4_context=context;state.dns_to_host=dns_to_host;
     state.send_limit=callback?HD_NETWORK_ART_SEND_MAX:HD_NETWORK_SEND_MAX;
-    int opened=0,passed=0,cleanup=1;uint8_t *data=NULL;uint32_t length=0;
+    int opened=0,passed=0,cleanup=1,open_unexpected=0;uint8_t *data=NULL;uint32_t length=0;
+    uint16_t open_response=0;uint32_t open_reply[5]={0};int open_reply_count=0;
+    HdNetworkStartup startup={0};
     fprintf(out,"hd-network-probe-v1\nscope\texperimental PPP/IP observation; optional serialized callback\n");
     if(dev->device_family!=ZUNE_FAMILY_PAVO){p.failure="not-zune-hd";goto done;}
     if(!dev->mtpz_authenticated){p.failure="not-authenticated";goto done;}
     int64_t start=HD_TUNNEL_NOW_MS();if(start<0){p.failure="clock-failed";goto done;}
     p.deadline=start+duration_ms;if(!hd_tunnel_ready(&p))goto done;
-    uint8_t control[260]={2,0x1d,0xc3};uint32_t params[3]={3,1,0};opened=1;
-    if(hd_tunnel_transaction(&p,0x922b,params,3,PTP_DP_SENDDATA,control,sizeof(control),NULL,NULL,0))goto done;
+    uint8_t open_control[260]={2,0x1d,0xc3};uint32_t params[3]={3,1,0};opened=1;
+    control->open_sent=1;
+    int open_failed=hd_tunnel_transaction(&p,0x922b,params,3,PTP_DP_SENDDATA,open_control,sizeof(open_control),NULL,NULL,0);
+    hd_network_control_take(&p,&control->open_response,&control->open_count,control->open_reply);
+    if(open_failed){
+        /* A complete OK reply with parameters no capture shows: a Zune HD
+         * answered (0,65536,2) to the eleventh loaded open on one connection.
+         * The PTP transaction finished, so framing is intact; close the stream
+         * in order instead of abandoning an open stream and the MTP session. */
+        if(!strcmp(p.failure,"unexpected-response-parameters")&&p.failed_response==PTP_RC_OK){
+            open_unexpected=1;open_response=p.failed_response;
+            open_reply_count=p.unexpected_count;memcpy(open_reply,p.unexpected_reply,sizeof(open_reply));
+            p.failure="tunnel-open-unexpected";p.failed_response=0;
+        }
+        goto done;
+    }
     params[0]=1;if(hd_tunnel_transaction(&p,0x9230,params,1,PTP_DP_NODATA,NULL,0,NULL,NULL,0))goto done;
-    HdNetworkStartup startup={0};
-    for(unsigned poll=0;poll<duration_ms/250+1;++poll){
-        params[0]=params[1]=3;
+    const int64_t duration_deadline=p.deadline;
+    int64_t hold_cap=p.deadline;
+    if(callback){
+        int64_t held=(int64_t)duration_ms*HD_NETWORK_HOLD_FACTOR;
+        if(held>HD_NETWORK_HOLD_MAX_MS)held=HD_NETWORK_HOLD_MAX_MS;
+        if(held>(int64_t)duration_ms)hold_cap=start+held;
+    }
+    for(unsigned poll=0;poll<(unsigned)((hold_cap-start)/250+1);++poll){
+        if(callback&&state.hold_until>p.deadline){
+            p.deadline=state.hold_until<hold_cap?state.hold_until:hold_cap;
+            control->held_ms=p.deadline-duration_deadline;
+            int64_t periods=(p.deadline-start+(int64_t)duration_ms-1)/(int64_t)duration_ms;
+            unsigned limit=periods>=HD_NETWORK_HOLD_FACTOR?HD_NETWORK_ART_SEND_HELD_MAX:
+                (unsigned)periods*HD_NETWORK_ART_SEND_MAX;
+            if(limit>state.send_limit)state.send_limit=limit;
+        }
+        if(callback&&!(state.local_ipcp&&state.peer_ipcp)){
+            int64_t now=HD_TUNNEL_NOW_MS();
+            if(now>=start&&now-start>=HD_NETWORK_LINK_START_MS){p.failure="link-not-started";goto done;}
+        }
+        params[0]=params[1]=3;++control->polls;
         if(hd_tunnel_transaction(&p,0x922d,params,2,PTP_DP_GETDATA_OPTIONAL,NULL,0,&data,&length,0))goto done;
         if(!hd_tunnel_ready(&p))goto done;
         if(length>65536||(length&&!data)){p.failure="invalid-poll-data";goto done;}
@@ -313,16 +435,32 @@ static int hd_network_probe_run_detail(ZuneDevice *dev,FILE *out,volatile sig_at
  done:
     free(data);
     if(state.callback_transport_uncertain)p.wounded=1;
-    const char *failure=p.failure;uint16_t response=p.failed_response;
+    const char *failure=p.failure;uint16_t response=open_unexpected?open_response:p.failed_response;
     if(p.failed_response && hd_cli_transaction_uncertain(-1,p.failed_response))p.wounded=1;
     if(!strcmp(p.failure,"unexpected-response-parameters"))p.wounded=1;
     if(opened){
         if(p.wounded||ZUNE_FLAG_GET(dev->disconnecting)||ZUNE_FLAG_GET(dev->cancel_requested)){cleanup=0;fprintf(out,"cleanup\tnot-sent; uncertain transport\n");}
-        else {uint32_t end=2,close[3]={3,2,0};
-            if(hd_tunnel_transaction(&p,0x9230,&end,1,PTP_DP_NODATA,NULL,0,NULL,NULL,1))cleanup=0;
+        else if(open_unexpected){uint32_t close[3]={3,2,0};
+            /* Stream mode never started: close the stream only. An odd or
+             * missing close reply still marks the transport uncertain. */
+            control->close_sent=1;
+            if(hd_tunnel_transaction(&p,0x922b,close,3,PTP_DP_SENDDATA,NULL,0,NULL,NULL,1))cleanup=0;
+            hd_network_control_take(&p,&control->close_response,&control->close_count,control->close_reply);
             if(p.failed_response && hd_cli_transaction_uncertain(-1,p.failed_response))p.wounded=1;
             if(!strcmp(p.failure,"unexpected-response-parameters"))p.wounded=1;
-            if(p.wounded||hd_tunnel_transaction(&p,0x922b,close,3,PTP_DP_SENDDATA,NULL,0,NULL,NULL,1))cleanup=0;
+            fprintf(out,"cleanup\t%s\n",cleanup?"stream-closed-after-unexpected-open":"failed");
+            if(!cleanup)fprintf(out,"cleanup-response\t0x%04X\n",p.failed_response);}
+        else {uint32_t end=2,close[3]={3,2,0};
+            control->end_sent=1;
+            if(hd_tunnel_transaction(&p,0x9230,&end,1,PTP_DP_NODATA,NULL,0,NULL,NULL,1))cleanup=0;
+            control->end_response=p.last_response;
+            if(p.failed_response && hd_cli_transaction_uncertain(-1,p.failed_response))p.wounded=1;
+            if(!strcmp(p.failure,"unexpected-response-parameters"))p.wounded=1;
+            if(!p.wounded){
+                control->close_sent=1;
+                if(hd_tunnel_transaction(&p,0x922b,close,3,PTP_DP_SENDDATA,NULL,0,NULL,NULL,1))cleanup=0;
+                hd_network_control_take(&p,&control->close_response,&control->close_count,control->close_reply);
+            } else cleanup=0;
             fprintf(out,"cleanup\t%s\n",cleanup?"mode-ended-and-stream-closed":"failed");
             if(!cleanup)fprintf(out,"cleanup-response\t0x%04X\n",p.failed_response);}
     }
@@ -330,12 +468,47 @@ static int hd_network_probe_run_detail(ZuneDevice *dev,FILE *out,volatile sig_at
     if(transport_uncertain && (p.wounded || ZUNE_FLAG_GET(dev->disconnecting) || ZUNE_FLAG_GET(dev->cancel_requested) ||
        (p.failed_response && hd_cli_transaction_uncertain(-1,p.failed_response)) ||
        !strcmp(p.failure,"unexpected-response-parameters"))) *transport_uncertain=1;
+    control->sends=state.sends;
     fprintf(out,"observed\tipv4=%u\ttcp=%u\tudp=%u\n",state.ipv4_packets,state.tcp_packets,state.udp_packets);
+    fprintf(out,"warm-start\tactive=%d\tstale-discarded=%u\n",state.warm_start,state.warm_discarded);
     fprintf(out,"outbound-budget\tsends=%u\tlimit=%u\texhausted=%s\n",state.sends,state.send_limit,state.send_budget_exhausted?"yes":"no");
     fprintf(out,"status\t%s\n",passed&&cleanup?"complete":passed?"cleanup-failed":failure);
     if(!passed)fprintf(out,"response\t0x%04X\n",response);
     if(failure_out)*failure_out=passed&&cleanup?"complete":passed?"cleanup-failed":failure;
+    /* Counters and control headers only: never copy IP/HTTP, image, biography,
+     * device identity or authentication payloads into the public error. */
+    if(diagnostic && diagnostic_size){
+        /* The open's own reply explains an unexpected open; otherwise the
+         * last reply that matched no captured shape. */
+        const uint32_t *shown=open_unexpected?open_reply:p.unexpected_reply;
+        const int shown_count=open_unexpected?open_reply_count:p.unexpected_count;
+        char reply[64]="";size_t used=0;
+        for(int i=0;i<shown_count;++i){
+            size_t room=sizeof(reply)-used;
+            int n=snprintf(reply+used,room,"%s%u",i?",":" reply=",shown[i]);
+            if(n<0||(size_t)n>=room)break;
+            used+=(size_t)n;
+        }
+        snprintf(diagnostic,diagnostic_size,
+        "response=0x%04X client=%u/%zu ppp=%d lcp=%d/%d ipcp=%d/%d protocol=0x%04X code=%u bytes=%zu warm=%d/%u%s",
+        response,startup.replies,startup.client_bytes,startup.ppp_started,
+        state.local_lcp,state.peer_lcp,state.local_ipcp,state.peer_ipcp,
+        state.last_protocol,state.last_control_code,state.last_packet_size,state.warm_start,state.warm_discarded,reply);
+    }
     return fflush(out)||ferror(out)||!passed||!cleanup?-1:0;
+}
+static int hd_network_probe_run_diagnostic(ZuneDevice *dev,FILE *out,volatile sig_atomic_t *stop,
+                               HdNetworkIPv4 callback,HdNetworkTick tick,void *context,
+                               int dns_to_host,unsigned duration_ms,int *transport_uncertain,int *network_clean,const char **failure_out,
+                               char *diagnostic,size_t diagnostic_size) {
+    return hd_network_probe_run_control(dev,out,stop,callback,tick,context,dns_to_host,duration_ms,
+        transport_uncertain,network_clean,failure_out,diagnostic,diagnostic_size,NULL);
+}
+static int hd_network_probe_run_detail(ZuneDevice *dev,FILE *out,volatile sig_atomic_t *stop,
+                               HdNetworkIPv4 callback,HdNetworkTick tick,void *context,
+                               int dns_to_host,unsigned duration_ms,int *transport_uncertain,int *network_clean,const char **failure_out) {
+    return hd_network_probe_run_diagnostic(dev,out,stop,callback,tick,context,dns_to_host,
+        duration_ms,transport_uncertain,network_clean,failure_out,NULL,0);
 }
 static int hd_network_probe_run_ex_lifecycle(ZuneDevice *dev,FILE *out,volatile sig_atomic_t *stop,
                                HdNetworkIPv4 callback,HdNetworkTick tick,void *context,

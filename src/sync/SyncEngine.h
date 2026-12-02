@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QMap>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -21,6 +22,7 @@
 
 class QTemporaryFile;
 class DeviceService;
+class SleepInhibitor;
 class DeviceWorker;
 class LibraryService;
 
@@ -80,6 +82,7 @@ class SyncEngine : public QObject {
     // reads as "transcoding", not a freeze. "" | transcoding |
     // sending | organizing | finalizing.
     Q_PROPERTY(QString syncPhase READ syncPhase NOTIFY progressChanged)
+    Q_PROPERTY(QVariantMap artworkProgress READ artworkProgress NOTIFY progressChanged)
     Q_PROPERTY(double overallProgress READ overallProgress NOTIFY progressChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY syncStateChanged)
     // B2: title of a send that was in flight when the app last died —
@@ -97,6 +100,27 @@ class SyncEngine : public QObject {
     // D1: outcome of the most recent completed sync (persisted):
     // {when (epoch s), tracks, videos, photos, skipped, failed, device}
     Q_PROPERTY(QVariantMap lastSync READ lastSync NOTIFY lastSyncChanged)
+    // Zune HD artists Zuuned has pictures for that are on the connected HD
+    // without them (SyncEngineHdRepair.cpp). The review plans their repair
+    // (a new artist entry with the catalog ID; nothing deleted or re-sent);
+    // confirmed repairs run at the next sync. reviewState: "" | "reading" |
+    // "ready" | "error"; review rows: {artist, reason ("none", "changed",
+    // "unconfirmed"), planned, albums, songs, message, selected}.
+    Q_PROPERTY(int hdRepairCandidates READ hdRepairCandidates NOTIFY hdRepairChanged)
+    // What the hint counts: artists without a catalog ID (no pictures at all)
+    // and artists whose pictures changed in Zuuned after the HD took them. An
+    // artist with a catalog ID and no receipt on this computer (synced before
+    // receipts, or by another computer) may well have its pictures: it is
+    // only listed in the review, unticked.
+    Q_PROPERTY(int hdRepairMissing READ hdRepairMissing NOTIFY hdRepairChanged)
+    Q_PROPERTY(int hdRepairOutdated READ hdRepairOutdated NOTIFY hdRepairChanged)
+    Q_PROPERTY(int hdRepairWaiting READ hdRepairWaiting NOTIFY hdRepairChanged)
+    // Artists on the HD waiting for pictures (created with their catalog ID,
+    // or a set it took only part of): a sync answers them, queue or not.
+    Q_PROPERTY(int hdPicturesWaiting READ hdPicturesWaiting NOTIFY hdRepairChanged)
+    Q_PROPERTY(QString hdRepairReviewState READ hdRepairReviewState NOTIFY hdRepairChanged)
+    Q_PROPERTY(QVariantList hdRepairReview READ hdRepairReview NOTIFY hdRepairChanged)
+    Q_PROPERTY(QString hdRepairReviewError READ hdRepairReviewError NOTIFY hdRepairChanged)
 
 public:
     explicit SyncEngine(QObject *parent = nullptr);
@@ -110,6 +134,21 @@ public:
     QString queueBuiltFor() const { return m_queueDevice; }
     bool queueDeviceMismatch() const;
     QVariantMap lastSync() const { return m_lastSync; }
+    int hdRepairCandidates() const { return int(m_hdRepairCandidates.size()); }
+    int hdRepairMissing() const { return hdRepairCount(QStringLiteral("none")); }
+    int hdRepairOutdated() const { return hdRepairCount(QStringLiteral("changed")); }
+    int hdRepairWaiting() const { return m_hdRepairWaiting; }
+    int hdPicturesWaiting() const { return m_hdPicturesWaiting; }
+    QString hdRepairReviewState() const { return m_hdReviewState; }
+    QVariantList hdRepairReview() const { return m_hdReview; }
+    QString hdRepairReviewError() const { return m_hdReviewError; }
+    // Read the HD once and plan every candidate; nothing is written.
+    Q_INVOKABLE void reviewHdArtistRepairs();
+    // Save the plans of these reviewed artists (durably) for the next sync.
+    // Returns {saved, error?}.
+    Q_INVOKABLE QVariantMap confirmHdArtistRepairs(const QStringList &artists);
+    Q_INVOKABLE void closeHdArtistRepairReview();
+    QVariantMap artworkProgress() const { return m_artworkProgress; }
 
     SyncQueueModel *queue() { return &m_queue; }
     bool isSyncing() const { return m_isSyncing; }
@@ -123,7 +162,10 @@ public:
 
     // Integration wiring (main.cpp, post engine-load).
     void attachDevice(DeviceService *device, DeviceWorker *worker);
-    void attachLibrary(LibraryService *library) { m_library = library; }
+    void attachLibrary(LibraryService *library);
+    // Held from the start of a sync through its album step, finalize and
+    // the closing of the sync session (main.cpp; tests run without one).
+    void attachSleepInhibitor(SleepInhibitor *inhibitor);
     // Called with the device audio URLs that matter (on the Zune or queued),
     // or with everything set while the Zune's podcast inventory is unknown.
     void attachPodcastCleanup(std::function<QVariantList(const QStringList &, bool everything)> candidates) {
@@ -204,6 +246,17 @@ public:
     static qint64 estimateVideoBytes(int profile, int durationMs,
                                      qint64 sourceBytes);
     static qint64 estimateTrackBytes(int durationMs, qint64 sourceBytes);
+    // Music: an MP3 is sent as it is (retagged), so its own size plus a
+    // little tag room; anything else is transcoded to 320 kbps CBR MP3
+    // (libav_transcode.c), so duration × 320 kbps plus tag room.
+    static qint64 estimateMusicBytes(int durationMs, qint64 sourceBytes,
+                                     const QString &filepath);
+    // Remove retag/transcode temporaries (zuuned_audio_*, zuuned_retag_*)
+    // whose process is gone, from $TMPDIR (absolute) or /tmp as the
+    // transcoder chooses. Returns how many were removed.
+    static int sweepStaleTemps(const QString &directory = QString());
+    // A sync stops sending music after this many refusals in a row.
+    static constexpr int kMaxConsecutiveSendFailures = 3;
 
 public slots:
     void onPodcastCleanupInspected(quint64 generation, const QString &token, const QString &serial,
@@ -223,16 +276,31 @@ public slots:
     void onPodcastSendDone(const QString &entryId, bool ok, quint32 itemId, const QString &error, bool reused, bool recoveryRequired = true);
     // DeviceWorker → engine (integration connects)
     void onSendProgress(const QString &entryId, double frac);
+    // error/outcome: libzune's message and DeviceWorker::SendOutcome. An
+    // unknown outcome (-1) counts a failure as possibly leaving an object.
     void onSendDone(const QString &entryId, bool ok, quint32 itemId,
-                    const QString &autopsyName);
+                    const QString &autopsyName, const QString &error = QString(),
+                    int outcome = -1);
     void onForgeProgress(int current, int total);
     void onForgeDone(int okCount, int failCount);
     void onForgeBatchDone(const QString &runToken, int okCount, int failCount);
     void onHdArtworkProgress(const QString &serial, quint64 generation,
                              const QString &runToken, const QString &artist,
-                             int acknowledged, int total);
+                             int acknowledged, int total, const QString &stage);
     void onHdArtworkDone(const QString &serial, quint64 generation,
                          const QString &artist, const QVariantMap &result);
+    void onHdArtistsListed(const QString &serial, quint64 generation,
+                           const QVariantList &artists, const QString &error);
+    void onHdArtistRepairsPlanned(const QString &token, const QString &serial, quint64 generation,
+                                  const QVariantList &rows, const QString &error);
+    void onHdAlbumCoversRead(const QString &serial, quint64 generation,
+                             const QVariantList &covers, const QString &error);
+    void onHdArtistRepaired(const QString &serial, quint64 generation,
+                            const QString &artist, const QVariantMap &result);
+    // DeviceWorker::orphanTracksFound: songs already on the Zune that no
+    // album references. Their albums are rebuilt with this sync's albums.
+    void onOrphanTracksFound(const QString &token, const QString &serial, quint64 generation,
+                             const QVariantList &tracks, const QString &error);
     void onVideoSendDone(const QString &entryId, bool ok, quint32 itemId,
                          const QString &autopsyName);
     void onPhotoSendDone(const QString &entryId, bool ok, quint32 itemId,
@@ -286,6 +354,14 @@ signals:
                          const QString &album, const QString &genre,
                          int trackNumber, int durationMs);
     void workerForgeAlbums(const QVariantList &buckets);
+    void workerFindOrphanTracks(const QString &token, const QString &serial, quint64 generation);
+    // Opens the trusted sync session before the sync's first device work.
+    void workerOpenVault();
+    void workerListHdArtists(const QString &serial, quint64 generation);
+    void workerPlanHdArtistRepairs(const QString &token, const QString &serial, quint64 generation,
+                                   const QVariantList &requests);
+    void workerReadHdAlbumCovers(const QString &serial, quint64 generation, const QStringList &artists);
+    void hdRepairChanged();
     void workerSendVideo(const QString &entryId, const QString &filepath,
                          const QString &objectFilename, const QString &title, int metagenre,
                          const QString &description, const QString &posterPath,
@@ -358,6 +434,10 @@ private:
     qint64 capacityBudget() const;        // free − margin − queued estimate
     void emitCapacityRejected(const QVariantList &rejectedItems, int addedCount);
     void finishSync(bool completed);
+    // Stop sending (StoreFull, or refusals in a row): what is left of the
+    // queue is marked not sent, and the album step and normal end follow.
+    void stopSendingEarly(const QString &reason);
+    void releaseSleep();
     void normalizeStatuses(const QString &note);
     void markEntryTerminal(const QString &entryId, const QString &status,
                            const QString &note);
@@ -427,6 +507,13 @@ private:
     double m_currentFraction = 0;         // current entry, 0..1
     bool m_forging = false;
     double m_forgeFraction = 0;
+    bool m_forgeBanked = false;           // the album step is over (or had nothing to do)
+    int m_albumWeight = 1;                // the album step's share of the bar, in songs
+    QString m_stopReason;                 // sending stopped early, why
+    int m_sendFailuresInRow = 0;
+    QPointer<SleepInhibitor> m_sleep;
+    bool m_sleepUntilSever = false;       // finalize and seal are still on the worker
+    QTimer m_sleepFallback;
 
     QString m_currentEntryId;
     QHash<QString, std::shared_ptr<QTemporaryFile>> m_bookSourceCopies;
@@ -438,7 +525,23 @@ private:
     // "albumartist\talbum" → {albumartist, artist, album, genre,
     // trackIds, artJpegPath}
     QMap<QString, QVariantMap> m_buckets;
+    // Albums for songs a stopped sync left without one, keyed like
+    // m_buckets; merged into it once, at the album step.
+    QMap<QString, QVariantMap> m_repairBuckets;
+    bool m_orphanScanPending = false;   // the start-of-sync album check is out
+    bool m_orphanWaiting = false;       // the album step waits for it
+    bool m_repairMerged = false;
+    int m_repairTracks = 0;
+    int m_repairUnrecorded = 0;          // songs without an album Zuuned has no record of
+    QSet<quint32> m_journalledThisRun;   // AlbumRepairJournal entries this sync added
+    QString m_repairError;
+    void mergeRepairBuckets();
     QString m_forgeRunToken;
+    QVariantMap m_artworkProgress; // Transient, correlated live state; never a queue entry.
+    bool m_hdArtworkWaiting = false;
+    bool m_hdArtworkPreparationFinished = false;
+    QSet<QString> m_hdArtworkPending;
+    QHash<QString, QString> m_hdArtworkPreparationErrors;
     QHash<QString, QVariantMap> m_hdArtworkSnapshots;
     QVariantList m_hdArtworkResults;
     QStringList m_hdArtworkWarnings;
@@ -452,6 +555,25 @@ private:
     QString m_pendingRecoveryToken;
     QString m_interruptedRecoveryStatus;
     QString m_queueDevice;                // B3 stamp
+    // HD picture repair (SyncEngineHdRepair.cpp).
+    void requestHdArtistList();
+    void refreshHdRepairs();
+    int hdRepairCount(const QString &reason) const;
+    QVariantList hdRepairManifests() const;  // open repairs: [{artist, manifest}]
+    QString m_hdListSerial;
+    quint64 m_hdListGeneration = 0;
+    bool m_hdListPending = false;
+    QVariantList m_hdArtists;             // this connection's artist entries
+    QStringList m_hdCoverArtists;         // artists whose first album cover is read from the Zune
+    QList<QVariantMap> m_hdRepairCandidates; // {artist, reason, catalogGuid (planned)}
+    int m_hdRepairWaiting = 0;
+    int m_hdPicturesWaiting = 0;
+    QString m_hdReviewState, m_hdReviewError, m_hdReviewToken, m_hdReviewSerial;
+    quint64 m_hdReviewGeneration = 0;
+    QVariantList m_hdReview;
+    QHash<QString, QVariantMap> m_hdReviewPlans;  // lower artist -> planned row
+    QVariantList m_hdRepairResults;       // this sync's repairs
+    bool m_hdRepairRefreshQueued = false;
     QVariantMap m_lastSync;               // D1 persisted outcome
     QString currentDeviceIdent() const;
     void stampQueueDevice();

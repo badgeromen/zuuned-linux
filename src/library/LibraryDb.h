@@ -44,6 +44,9 @@ public:
     QHash<QString, QPair<qint64, qint64>> trackPathIndex();
     QHash<QString, TrackProbeState> trackProbeIndex();
     bool recordMusicProbeFailure(const QString &filepath, const QString &error, bool *copyInvalidated = nullptr);
+    // Drops the song at filepath (not excluded: a replaced file comes back).
+    // True when a row was removed.
+    bool removeTrackAtPath(const QString &filepath);
     bool clearMusicProbeFailure(const QString &filepath);
     QVariantList musicProbeFailures();
 
@@ -60,9 +63,15 @@ public:
     bool touchVideoChanged(qint64 id, qint64 filesize, qint64 mtime);
     // mtime-only change: keep probed metadata.
     bool touchVideoMtime(qint64 id, qint64 mtime);
-    // Rename-in-place repair — never over a user edit.
+    // Rename-in-place repair — never over a user edit. A different
+    // series, season or episode clears the episode's TMDB details (they
+    // describe another episode) and queues the row for a new lookup.
     bool updateVideoParse(qint64 id, const QString &series, int season,
                           int episode, const QString &category);
+    // Queue every matched episode for one more lookup (the lookup learned
+    // to answer them better). Their details stay until the lookup replaces
+    // them; user edits stay as they are. Returns false on a SQL error.
+    bool requeueMatchedEpisodes();
     bool updateVideoProbe(qint64 id, int durationMs, int width, int height);
     // Manual TMDB assignment (marks tmdb_cached, sets category).
     bool updateVideoTmdb(qint64 id, int tmdbId, const QString &title,
@@ -134,6 +143,7 @@ public:
 
     // ── Photos ──
     QVector<LibPhoto> allPhotos();
+    int photoCount();                              // without reading the rows
     bool upsertPhoto(const LibPhoto &p);
     bool removePhoto(qint64 id, bool exclude);
     QHash<QString, QPair<qint64, qint64>> photoPathIndex();
@@ -178,6 +188,9 @@ public:
     bool begin();
     bool commit();
     bool rollback();
+    // One-time work markers in sync_state ("playlist_pending_slots_v1").
+    bool hasSyncMarker(const char *key);
+    bool setSyncMarker(const char *key);
 
 private:
     bool exec(const char *sql);

@@ -367,6 +367,11 @@ bool SessionLog::isAvailable() const
     std::lock_guard guard(d->mutex);
     return d->running && d->fileFd >= 0 && d->failure.isEmpty();
 }
+int SessionLog::originalStderr() const
+{
+    std::lock_guard guard(d->mutex);
+    return d->running ? d->originalStderr : -1;
+}
 QString SessionLog::directory() const { std::lock_guard guard(d->mutex); return d->folder; }
 QString SessionLog::error() const { std::lock_guard guard(d->mutex); return d->failure; }
 void SessionLog::setRedactionContext(RedactionContext context)

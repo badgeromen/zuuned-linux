@@ -52,3 +52,15 @@ The app queues multidisc songs in disc/track order and retains disc/year in
 saved queue entries. This change does not add a new USB property or prove
 on-device disc-aware deduplication: the device's current identity index still
 uses its existing title/artist/album contract.
+
+## Damaged files (October 23)
+
+Parser version 2 requires an audio container at the start of a file, after any
+ID3v2 tags (`src/library/AudioHeader.h`). A FLAC whose first bytes are zeroed
+never becomes a song and is listed as damaged; an unchanged song an older
+parser accepted is removed once found damaged; a song whose file changed into
+damage keeps its entry (a rewrite may be in progress) and is flagged; a
+replaced file comes back as a song. Intact FFmpeg output of FLAC, MP3, M4A,
+Ogg, Opus, WAV and WMA passes; an MP3 with junk before its first frame passes
+only when the probe found a duration; an empty file is damaged and an
+unreadable one is not judged. 61 checks in all.

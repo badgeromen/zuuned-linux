@@ -118,6 +118,12 @@ bytes the device first ends the data phase with a zero-length packet (a Zune 80
 with a 414,720-byte database, 2026-10-19); the host must read past it to the
 response, or the next transaction receives this OK as its own answer.
 
+**Slow answers (2026-11-14, software).** A busy device builds the database
+before it sends the header. libzune waits for the header up to 60 s in 5 s
+reads (the PTP path of `zune_open_vault` gets the same 60 s), drains the rest
+of the answer after any failure, and the PTP layer skips a late 0x9217 answer
+by its transaction ID. No header delay has been measured on hardware.
+
 ### Observed in photocopy.pcapng
 
 - Called once, early in the session (frame 215, t=28.88s), before any
@@ -202,6 +208,142 @@ sync." Possibly a delta/changelog query the client uses to decide
 whether a full ZMDB re-read is needed.
 
 ---
+
+## October 22 HD-only notification candidate
+
+User confirms percentages work on the Zune 30, 80 and 120. Preserve that Classic
+behavior. The private candidate now converts the existing **one-based public
+API index to zero-based only for Pavo/HD**, inside `zune_sync_notify`.
+The app still supplies one-based positions, so other libzune clients receive the
+same model-specific encoding without duplicating device protocol logic.
+Zero is retained to avoid underflow. The final 100/100 notification uses the
+last item's index, not an out-of-range extra item. No public signature changed.
+
+The 530-byte packet, names, direction, percentages, serialized notification
+ordering and Classic payloads are unchanged. HD notifications log wire index,
+total, percentages and response code at normal verbosity for the next physical
+test; an ACK is not a claim that the screen updated. There is no live notification
+injected during an active send or artwork tunnel.
+
+`bash tests/run-sync-notify.sh` passes 48 ASan/UBSan checks with a fake PTP
+boundary and the production encoder. It compares every byte against the
+observed one-item, first/second/last twelve-item HD tuples, checks terminal
+100/100 and zero-input behavior, preserves Keel/Draco/Scorpius/unknown payloads,
+and checks refusal/transport/null handling without retries. No physical USB is
+opened by these tests. **The subsequent user hardware test still showed no HD
+percentage.** An 11-song sync logged successful `0x2001` responses with corrected
+indices 0 through 10 and a final 100/100 notification. Correcting the index was
+insufficient to restore the display. The missing-percentage cause remains open;
+do not infer visible progress from an operation ACK.
+
+## October 22 HD sync-display investigation
+
+The user reports an on-device percentage on Classic players but none on the HD.
+This is distinct from the app's new artwork progress display. Investigation was
+read-only: existing Windows captures and source inspection, no live USB probes,
+transfers, restarts or changes to the running application's protocol.
+
+The August working recipe below is **Keel screen evidence only**. Its one-based
+index interpretation is contradicted by the original HD captures:
+
+| HD capture (VID/PID 045e:063e) | DATA frame(s) | Fields: direction, before %, after %, index, total |
+|---|---|---|
+| `photosync.pcapng` | 157 | `0, 0, 100, 0, 1` |
+| `episodepull.pcapng` | 111 | `0, 0, 100, 0, 1` |
+| `albumsync.pcapng` | 761 | `0, 0, 8, 0, 12` |
+| `albumsync.pcapng` | 1069 | `0, 8, 16, 1, 12` |
+| `albumsync.pcapng` | 2177 | `0, 91, 100, 11, 12` |
+
+All twelve album notifications use zero-based indices 0..11, percentages
+`floor(i*100/12)` through `floor((i+1)*100/12)`, and 530-byte payloads in
+542-byte containers. The misleadingly named `episodepull` capture's notification
+is direction zero; capture names alone do not establish transfer direction.
+
+At investigation time, the app's `DeviceWorker::doSyncNotify` passed `itemIndex + 1`, clamped
+to the batch size, for every family. `zune_sync_notify` wrote that integer
+verbatim. Thus a one-song HD batch sends index 1/total 1, where Windows sends
+index 0/total 1. The twelve-song batch is also shifted by one. This is a concrete
+wire mismatch and a strong hypothesis for the missing HD display, **not yet a
+hardware-confirmed cause**. An OK response would not prove screen presentation.
+Ordinary music, spoken media, photos and video share this notifier; the HD is not
+excluded by a model guard. The separate catalog/artwork wait sends no additional
+sync notifications and cannot currently advance the physical display itself.
+
+The visible capture prefixes also include trusted-file-operation enablement and
+PPP/control traffic. No SetDevicePropValue command appears in the two inspected
+HD upload captures. These are mid-session recordings, so they cannot prove no
+additional setup happened earlier. Do not invent a display-toggle command or
+reuse the similarly numbered PPP controls as progress notifications.
+
+Reference comparison only, no code copied: XuneSyncLibrary commit
+`c2a6eebeac34d1a9e4c805b1ad51ec25895dfdc4` delegates to its pinned AFTL
+`Operation922a`, which uses the one-item tuple `0,0,100,0,1` too. That corroborates
+the zero index, but its fixed one-item payload does not establish batch progress
+or successful HD screen behavior. Source:
+https://github.com/magicisinthehole/android-file-transfer-linux/blob/eb36f23ee213475c77bcecaa0898732f251e80b1/mtp/ptp/Session.cpp#L847
+
+Next hardware gate: preserve the working Classic behavior, test the exact HD
+zero-based tuple through the existing serialized notifier before a normal
+transfer, record notification responses, and have the user observe the physical
+screen. Cover a one-item and multi-item batch, then examine trusted-session setup
+only if correcting the index does not restore the display. Do not send progress
+transactions concurrently with file payloads or the active artwork tunnel.
+
+## November 11 lead: Windows reopens the secure sync session per sync
+
+Read-only capture review (the user's Windows captures; no USB, no code
+change). In all three HD captures (`albumsync`, `photosync`, `episodepull`)
+and both Zune 30 captures checked (`album copy`, `episodesync`), every sync
+is bracketed the same way:
+
+1. The idle PPP stream is ended (`0x9230 [2]`, `0x922B [3,2,0]`).
+2. `0x1015` GetDevicePropValue `0xD217`, twice.
+3. `0x9217 [1]` (ZMDB).
+4. `0x9214` EnableTrustedFilesOperations with four fresh parameters, without
+   the rest of the MTPZ handshake. In libzune this is
+   `mtpz_open_secure_sync_session`, sent once at connect.
+5. The Zune 30 captures add `0x9219 [0,0,5000]` here; the HD captures go
+   straight on.
+6. The first `0x922A` SyncNotify, then the transfers.
+7. After the last transfer: `0x922F`, then `0x9215` (no parameters), then the
+   PPP stream is opened again.
+
+libzune sends `0x9214` only in the connect-time handshake and never sends
+`0x9215`. The Classic shows its percentage anyway, so the bracket is not
+needed there. On the HD it is the clearest remaining difference before the
+first notification, after the October 22 index fix changed nothing on
+screen.
+
+**Hardware, November 12 (protocol, test tracks only).** Repeating libzune's
+own MTPZ handshake on the open connection (a fresh `0x9214`, no counter
+guessed) is accepted (`0x2001`), and writes go on.
+
+- `0x9215` (no parameters) answers `0x2001` and closes trusted operations:
+  the next upload was refused with AccessDenied `0x200F` before any object
+  existed.
+- A second repeated handshake reopened the session and uploads worked again.
+- The exact baseline held afterwards.
+- So `0x9214`…`0x9215` is the trusted sync session Windows opens before and
+  closes after every sync.
+- Screen, scratch run (reopen, 12 notifications and test uploads 9 s
+  apart, `0x9215`): the HD showed "syncing" from about the third
+  notification, with no percentage. A control run without the reopen and
+  `0x9215` followed; its screen was not reported.
+
+**November 13: the vault in libzune and Zuuned.** `zune_open_vault` sends the
+Windows prelude on the HD: `0x1015` `0xD217` twice, `0x9217 [1]` (read and
+dropped), then the repeated handshake ending in a fresh `0x9214`.
+`zune_seal_vault` sends `0x922F`, then `0x9215`; after it the HD refuses
+writes until the next open or breach. Other models get nothing on the wire
+(the Classic shows its percentage already, and its captures add `0x9219`,
+which is not sent). Zuuned opens the vault ahead of all other sync work and
+seals it after finalize, right before it disconnects. Not sent: the PPP stop
+(`0x9230`, `0x922B`), because Zuuned keeps no idle PPP stream open.
+`bash tests/run-vault.sh`: 30 ASan/UBSan checks with a fake PTP boundary.
+Whether the HD shows its percentage in a whole app sync inside the vault is
+the hardware gate (the user watching the screen).
+
+Never change the MTPZ math itself.
 
 ## 0x922A — `ZUNE_SyncNotify` (CONFIRMED)
 

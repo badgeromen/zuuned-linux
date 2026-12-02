@@ -5,7 +5,10 @@
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QElapsedTimer>
 #include <QThread>
+#include <QThreadPool>
+#include <functional>
 #include <QtQml/qqmlregistration.h>
 
 #include "library/LibraryTypes.h"
@@ -14,10 +17,12 @@
 class LibraryScanner;
 class AlbumArtService;
 class ArtistImageService;
+class HdArtistArtDiscovery;
 class OnlineAlbumArtService;
 class LibraryDb;
 class LocalTrackModel;
 class VideoMatcher;
+struct MusicSnapshot;
 class QFileSystemWatcher;
 class QTimer;
 
@@ -54,6 +59,15 @@ class LibraryService : public QObject {
     Q_PROPERTY(QVariantMap artistArtworkStatus READ artistArtworkStatus NOTIFY artworkStatusChanged)
     // lowercase(artist name) → file:// url of the cached artist photo
     Q_PROPERTY(QVariantMap artistImages READ artistImages NOTIFY artistImagesChanged)
+    // Per-card lookups (2026-12-01, library scale). Reading artPaths, the
+    // artwork status maps or artistImages in QML copies the whole map into
+    // JavaScript, once per card per change: with 9,000 albums the offline
+    // artwork pass after a start kept the window busy for minutes and grew
+    // the process to 12 GB. Cards read a revision for the dependency and
+    // look up their own entry (albumArtUrl, albumArtworkState, …).
+    Q_PROPERTY(quint64 artRevision READ artRevision NOTIFY artChanged)
+    Q_PROPERTY(quint64 artworkStatusRevision READ artworkStatusRevision NOTIFY artworkStatusChanged)
+    Q_PROPERTY(quint64 artistImagesRevision READ artistImagesRevision NOTIFY artistImagesChanged)
     // Reactive dependency for device-row membership without exposing or
     // copying a library-sized QVariantMap into each QML delegate.
     Q_PROPERTY(quint64 localTrackIdentityRevision READ localTrackIdentityRevision NOTIFY localTrackIdentitiesChanged)
@@ -110,6 +124,14 @@ public:
     QVariantMap artistArtworkStatus() const { return m_artistArtworkStatus; }
     Q_INVOKABLE void retryArtwork(const QString &kind, const QVariantMap &context);
     QVariantMap artistImages() const { return m_artistImages; }
+    quint64 artRevision() const { return m_artRevision; }
+    quint64 artworkStatusRevision() const { return m_artworkStatusRevision; }
+    quint64 artistImagesRevision() const { return m_artistImagesRevision; }
+    Q_INVOKABLE QString albumArtUrl(const QString &artist, const QString &album) const;
+    Q_INVOKABLE QString artUrlForKey(const QString &key) const;
+    Q_INVOKABLE QVariantMap albumArtworkState(const QString &artist, const QString &album) const;
+    Q_INVOKABLE QVariantMap artistArtworkState(const QString &name) const;
+    Q_INVOKABLE QString artistImageUrl(const QString &name) const;
     quint64 localTrackIdentityRevision() const { return m_localTrackIdentityRevision; }
     bool scanning() const { return m_scanning; }
     QString scanStage() const { return m_scanStage; }
@@ -217,6 +239,17 @@ public:
     Q_INVOKABLE QVariantMap customizeContext(const QString &kind,
                                              const QVariantMap &context) const;
     Q_INVOKABLE QVariantMap hdArtistArtwork(const QString &artist) const;
+    // deviceCover {path, revision "sha256:<hex>", album}: the artist's first
+    // album cover as read from a Zune, for an artist the library has no
+    // portrait or album cover for (see hdArtistNeedsDeviceCover).
+    Q_INVOKABLE void requestHdArtistArtwork(const QString &artist, bool prioritize = true,
+                                            const QVariantMap &deviceCover = {});
+    Q_INVOKABLE bool hdArtistArtworkEnabled(const QString &artist) const;
+    // True when only a cover read from the Zune could stand in for missing
+    // provider pictures: no library portrait and no library album cover.
+    bool hdArtistNeedsDeviceCover(const QString &artist) const;
+    Q_INVOKABLE void requestHdArtistArtworkPreview(const QString &requestId, const QString &artist,
+                                                 bool explicitSearch = false);
     Q_INVOKABLE void searchCustomizeMusicIdentity(const QString &requestId, const QString &kind,
                                                    const QString &query, const QString &provider,
                                                    const QString &artistHint = QString());
@@ -365,11 +398,17 @@ signals:
     void customizeIdentityReady(const QString &requestId,
                                 const QVariantList &results, const QString &error);
     void libraryChanged();
+    // Photo rows or photo albums changed: the Photos pages refresh on this,
+    // not on every music change (libraryChanged).
+    void photosChanged();
     void playlistsChanged();
     void foldersChanged();
     void artChanged();
     void artworkStatusChanged();
     void artistImagesChanged();
+    void hdArtistArtworkReady(const QString &artist, const QVariantMap &manifest, const QString &status);
+    void hdArtistArtworkPreviewReady(const QString &requestId, const QString &artist,
+                                    const QVariantMap &automaticManifest, const QString &status);
     void collectionArtChanged();
     void scanChanged();
     void videosChanged();
@@ -394,7 +433,34 @@ private:
     // Patch the given rows in m_videos in place from the DB and emit
     // videoRowsChanged (no global reset). Used by field-only edits.
     void patchVideoRows(const QVector<qint64> &ids);
-    void reloadFromDb();       // repopulates model + grouped lists
+    // Rebuilds the music lists now, on this thread: for the user's own edits,
+    // whose callers read the result at once. Supersedes a build in flight.
+    void reloadFromDb();
+
+    // ── Coalesced refreshes (2026-11-15, library scale) ──
+    // Background changes (scan chunks, matcher and probe results) ask for a
+    // refresh; requests merge, and while background work runs they are
+    // spaced by reloadGapMs() so the window keeps drawing. Music lists are
+    // built on m_reloadPool with its own database connection and swapped in
+    // here; one build at a time, a request during a build starts the next.
+    // `after` runs once every kind asked for so far is published.
+    enum ReloadKind { ReloadMusic = 1, ReloadVideos = 2, ReloadPhotos = 4 };
+    void requestReload(int kinds, std::function<void()> after = {}, bool urgent = false);
+    void flushReloads();
+    void startMusicBuild();
+    void applyMusicSnapshot(MusicSnapshot snapshot);
+    int reloadGapMs() const;
+    QTimer *m_reloadTimer = nullptr;
+    int m_reloadKinds = 0;
+    bool m_reloadUrgent = false;
+    QString m_dbPath;
+    quint64 m_musicGeneration = 0;
+    bool m_musicBuildRunning = false;
+    QVector<std::function<void()>> m_reloadWaiters;       // for kinds not yet flushed
+    QVector<std::function<void()>> m_musicBuildWaiters;   // for the build in flight
+    QElapsedTimer m_lastReloadClock;
+    qint64 m_lastReloadUiMs = 0;
+    QPair<qsizetype, qsizetype> m_loggedCopies{-1, -1};
     void reloadPlaylists();    // m_playlists ← DB, emits playlistsChanged
     void reloadFolders();
     // W24 playlist import: match a device track to a library row id
@@ -426,19 +492,46 @@ private:
     QTimer *m_periodicSweep = nullptr;
     void rearmFolderWatcher();
     QVector<LibVideo> m_videos;
+    qsizetype m_probeCursor = 0;   // rows before it are probed or attempted
     bool m_probeBusy = false;
     bool m_matchBusy = false;
     bool m_customizationBusy = false;
     LibraryScanner *m_scanner = nullptr;
     AlbumArtService *m_art = nullptr;
     ArtistImageService *m_artistImagesSvc = nullptr;
+    HdArtistArtDiscovery *m_hdArtworkDiscovery = nullptr;
+    QString m_hdArtworkPreviewRequestId, m_hdArtworkPreviewArtist;
+    bool m_hdArtworkPreviewExplicit = false;
     OnlineAlbumArtService *m_onlineAlbumArt = nullptr;
     QTimer *m_artworkDiscovery = nullptr;
     void discoverMissingArtwork();
+    // The artwork pass runs in slices of a few milliseconds (2026-12-01,
+    // library scale): one request per album and artist, 11,000 at 100,000
+    // songs, kept the window busy for seconds at every start and refresh.
+    struct ArtworkPassAlbum { QString artist, album, firstTrackPath; };
+    QVector<ArtworkPassAlbum> m_artworkPassAlbums;
+    QStringList m_artworkPassArtists;
+    qsizetype m_artworkPassCursor = 0;
+    QTimer *m_artworkPassSlice = nullptr;
+    void artworkPassSlice();
+    // case-folded album owner (artArtist) -> (owner, album title) of each of
+    // its albums, in m_albumsList order: artworkContext and firstAlbumCover
+    // read one artist's albums instead of walking the whole album list
+    // (that made the artwork pass quadratic).
+    QHash<QString, QVector<QPair<QString, QString>>> m_albumsByOwner;
     QVariantMap m_artistImages;
     QVariantMap m_albumArtworkStatus, m_artistArtworkStatus;
+    quint64 m_artRevision = 0, m_artworkStatusRevision = 0, m_artistImagesRevision = 0;
+    // Artwork status changes arrive in bursts (one per album and artist when
+    // the artwork pass runs): artworkStatusChanged goes out once per burst.
+    QTimer *m_artworkStatusNotify = nullptr;
+    void artworkStatusTouched();
     QHash<QString, QVariantMap> m_albumMatchingEvidence;
     QVariantMap artworkContext(const QString &kind, const QVariantMap &context);
+    QVariantMap hdArtworkContext(const QString &artist, const QVariantMap &deviceCover = {});
+    // The cover of the artist's first album in the library (earliest year,
+    // then title; the first that has a cover): {path, album}, else empty.
+    QVariantMap firstAlbumCover(const QString &artist) const;
     void recordArtworkResult(const QString &kind, const QVariantMap &context, const QVariantMap &result);
     bool restoreArtworkResult(const QString &kind, const QVariantMap &context, const QVariantMap &input);
     QSet<QString> m_forceArtworkRetry;
@@ -464,4 +557,5 @@ private:
     bool m_scanCommittedChunk = false;
     QString m_scanStage, m_scanCurrentFile;
     int m_scanCurrent = 0, m_scanTotal = 0;
+    QThreadPool m_reloadPool;   // one thread: music list builds
 };

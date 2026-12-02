@@ -26,3 +26,4 @@ Build on Linux using the dependencies in README.md:
 The private visualizer is excluded from this public source and its build dependencies.
 Playback, the Now Playing island and video controls remain available.
 See PUBLIC_EXPORT.json for omitted files and transformed integration points.
+Private session handoff notes (docs/*_HANDOFF_*.md) are omitted; links to them do not resolve in this copy.

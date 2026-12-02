@@ -3,6 +3,7 @@
 #ifndef ZUNETOOL_HD_CLI_TEARDOWN_H
 #define ZUNETOOL_HD_CLI_TEARDOWN_H
 #include "zune_internal.h"
+#include "hd_artist_index.h"
 
 static inline int hd_cli_transaction_uncertain(int result, uint16_t response) {
     /* A complete standard/vendor refusal retains transaction boundaries.
@@ -16,6 +17,7 @@ static inline void hd_cli_sever(ZuneDevice *dev, int uncertain) {
     if (!uncertain) { zune_sever(dev); return; }
     ZUNE_FLAG_SET(dev->disconnecting, 1);
     dev->cached_library = NULL;
+    artist_index_drop(dev);
     if (dev->usb.backend && dev->usb.backend->close)
         dev->usb.backend->close(&dev->usb);
     free(dev->name);

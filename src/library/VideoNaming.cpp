@@ -36,6 +36,12 @@ ParsedIdentity parseIdentity(const QString &filepath, const QString &folderType)
     return result;
 }
 
+bool namesSeason(const QString &filename) {
+    static const QRegularExpression re(QStringLiteral("S\\d+[\\s._-]{0,3}E\\d"),
+                                       QRegularExpression::CaseInsensitiveOption);
+    return re.match(filename).hasMatch();
+}
+
 // ── Regexes (compiled once; QRegularExpression is thread-safe) ──
 
 static const QRegularExpression &seasonFolderRegex() {
@@ -47,7 +53,7 @@ static const QRegularExpression &seasonFolderRegex() {
 
 static const QRegularExpression &episodeFolderRegex() {
     static const QRegularExpression re(
-        QStringLiteral("\\bS\\d{1,2}(?:-?E\\d{1,3})+\\b"),
+        QStringLiteral("\\bS\\d{1,2}(?:[\\s._-]{0,3}E\\d{1,3})+\\b"),
         QRegularExpression::CaseInsensitiveOption);
     return re;
 }
@@ -122,7 +128,7 @@ static const QVector<QRegularExpression> &tagRegexes() {
 
 static const QRegularExpression &sxxExxRegex() {
     static const QRegularExpression re(
-        QStringLiteral("\\bS\\d{1,2}(?:-?E\\d{1,3})+\\b"),
+        QStringLiteral("\\bS\\d{1,2}(?:[\\s._-]{0,3}E\\d{1,3})+\\b"),
         QRegularExpression::CaseInsensitiveOption);
     return re;
 }

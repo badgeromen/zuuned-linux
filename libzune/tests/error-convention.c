@@ -57,6 +57,14 @@ int main(void) {
     CLEARS_NEGATIVE(zune_hd_art_validate(NULL));
     CLEARS_NEGATIVE(zune_hd_art_serve(NULL, NULL, NULL, NULL, NULL, NULL, NULL));
     CLEARS_NEGATIVE(zune_hd_art_ensure_artist(NULL, NULL, NULL, NULL));
+    CLEARS_NEGATIVE(zune_hd_art_replace_plan(NULL, NULL, NULL, NULL, NULL, NULL));
+    CLEARS_NEGATIVE(zune_hd_art_read_plan(NULL, 0, NULL));
+    CLEARS_NEGATIVE(zune_hd_art_replace_run(NULL, NULL, 0, NULL));
+    KEEPS_VOID(zune_hd_art_free_plan(NULL));
+    CLEARS_NEGATIVE(zune_hd_art_list_artists(NULL, NULL, NULL));
+    KEEPS_VOID(zune_hd_art_free_artists(NULL));
+    CLEARS_NEGATIVE(zune_hd_art_replace_plan_many(NULL, NULL, NULL, 0, NULL));
+    CLEARS_NEGATIVE(zune_hd_art_replace_run_many(NULL, NULL, NULL, 0, NULL));
     KEEPS(zune_dossier());
     KEEPS_VOID(zune_wiretap(NULL, NULL));
     KEEPS_VOID(zune_set_chatter(ZUNE_CHATTER_SILENT));

@@ -6,6 +6,7 @@
  */
 
 #include "zune_internal.h"
+#include "hd/hd_artist_index.h"
 
 /* ---- Get all playlists ---- */
 
@@ -232,6 +233,7 @@ int zune_purge_playlist(ZuneDevice *dev, uint32_t playlist_id) {
         zune_set_error("Invalid device");
         return ZUNE_BLOWN;
     }
+    artist_index_drop(dev);   /* a delete may change artists */
 
     int ret = mtp_delete_object(&dev->ptp, playlist_id);
     if (ret != 0) {

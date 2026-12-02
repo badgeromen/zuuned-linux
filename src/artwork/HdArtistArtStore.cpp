@@ -50,8 +50,7 @@ QString pathFor(const QString &source) {
     return url.isLocalFile() ? url.toLocalFile() : url.scheme().isEmpty() ? source : QString();
 }
 QVariantMap image(const QString &source, const QString &directory, const QString &role,
-                  const QString &forcedId, const QVariantMap &previous, qint64 *total,
-                  QString *error) {
+                  const QString &id, qint64 *total, QString *error) {
     const auto path = pathFor(source);
     if (path.isEmpty()) { fail(error, QStringLiteral("HD artist artwork must come from a local image.")); return {}; }
     const auto original = read(path, sourceLimit, error);
@@ -97,8 +96,6 @@ QVariantMap image(const QString &source, const QString &directory, const QString
         fail(error, QStringLiteral("This image could not be prepared within the device transfer limit.")); return {};
     }
     const auto jpegHash = hash(jpeg);
-    const auto id = !forcedId.isEmpty() ? forcedId
-        : previous.value("jpegHash").toString() == jpegHash ? previous.value("id").toString() : uuid();
     const QString originalPath = directory + "/" + role + ".source";
     const QString jpegPath = directory + "/" + role + ".jpg";
     if (!save(originalPath, original) || !save(jpegPath, jpeg)) {
@@ -111,7 +108,8 @@ QVariantMap image(const QString &source, const QString &directory, const QString
 }
 
 QVariantMap HdArtistArtStore::prepare(const QString &root, const QVariantMap &draft,
-                                     const QVariantMap &previous, QString *error) {
+                                     const QVariantMap &previous, QString *error,
+                                     const QVariantMap &identity) {
     if (error) error->clear();
     if (draft.value("expectedRevision").toString() != previous.value("revision").toString()) {
         fail(error, QStringLiteral("HD artist artwork changed. Reopen Customize before saving.")); return {};
@@ -127,8 +125,9 @@ QVariantMap HdArtistArtStore::prepare(const QString &root, const QVariantMap &dr
     if (gallerySources.size() > 6 || !biographyValid(biography)) {
         fail(error, QStringLiteral("Choose up to six gallery images and a plain-text biography of at most 4096 UTF-8 bytes.")); return {};
     }
-    const auto setId = previous.value("setId", uuid()).toString();
-    const auto catalog = previous.value("catalogGuid", uuid()).toString();
+    const auto &ids = previous.value("catalogGuid").toString().isEmpty() ? identity : previous;
+    const auto setId = ids.value("setId", uuid()).toString();
+    const auto catalog = ids.value("catalogGuid", uuid()).toString();
     if (QUuid(setId).isNull() || QUuid(catalog).isNull()
         || QUuid(setId).toString(QUuid::WithoutBraces) != setId
         || QUuid(catalog).toString(QUuid::WithoutBraces) != catalog) {
@@ -142,23 +141,42 @@ QVariantMap HdArtistArtStore::prepare(const QString &root, const QVariantMap &dr
     const auto nibble = backgroundId.right(1).toInt(&valid, 16);
     if (!valid) { fail(error, QStringLiteral("The saved catalog identity is invalid.")); return {}; }
     backgroundId[backgroundId.size() - 1] = QString::number(nibble ^ 1, 16).front();
+    // Slot IDs: a kept ID must be canonical and unique within the set.
+    QSet<QString> taken{catalog, backgroundId};
+    const auto keep = [&](const QString &id) {
+        const QUuid parsed(id);
+        if (parsed.isNull() || parsed.toString(QUuid::WithoutBraces) != id || taken.contains(id)) return QString();
+        taken.insert(id);
+        return id;
+    };
+    auto thumbnailId = keep(ids.value("thumbnail").toMap().value("id").toString());
+    if (thumbnailId.isEmpty()) { thumbnailId = uuid(); taken.insert(thumbnailId); }
+    // Every gallery ID ever given out stays with its slot, even while the
+    // set has fewer pictures (a later picture in that slot reuses it).
+    QStringList oldSlots = ids.value("galleryIds").toStringList();
+    if (oldSlots.isEmpty())
+        for (const auto &asset : ids.value("gallery").toList()) oldSlots.append(asset.toMap().value("id").toString());
+    QStringList slotIds;
+    for (const auto &id : std::as_const(oldSlots)) {
+        // An unusable ID is replaced in place so later slots keep theirs.
+        auto kept = keep(id);
+        if (kept.isEmpty()) { kept = uuid(); taken.insert(kept); }
+        slotIds.append(kept);
+    }
+    while (slotIds.size() < gallerySources.size()) {
+        const auto id = uuid(); taken.insert(id); slotIds.append(id);
+    }
     qint64 total = 0;
-    auto background = image(backgroundSource, directory, "background", backgroundId,
-                            previous.value("background").toMap(), &total, error);
+    auto background = image(backgroundSource, directory, "background", backgroundId, &total, error);
     auto thumbnailSource = draft.value("thumbnail").toString();
     if (thumbnailSource.isEmpty()) thumbnailSource = backgroundSource;
-    auto thumbnail = background.isEmpty() ? QVariantMap() : image(thumbnailSource, directory, "thumbnail", {},
-                            previous.value("thumbnail").toMap(), &total, error);
+    auto thumbnail = background.isEmpty() ? QVariantMap() : image(thumbnailSource, directory, "thumbnail",
+                            thumbnailId, &total, error);
     QVariantList gallery;
     QSet<QString> seen;
     for (qsizetype index = 0; !thumbnail.isEmpty() && index < gallerySources.size(); ++index) {
         const auto source = gallerySources.at(index).toString();
-        QVariantMap old;
-        for (const auto &candidate : previous.value("gallery").toList()) {
-            const auto asset = candidate.toMap();
-            if (pathFor(source) == asset.value("original").toString()) old = asset;
-        }
-        auto asset = image(source, directory, QStringLiteral("gallery-%1").arg(index), {}, old, &total, error);
+        auto asset = image(source, directory, QStringLiteral("gallery-%1").arg(index), slotIds.at(index), &total, error);
         if (asset.isEmpty()) break;
         if (seen.contains(asset.value("jpegHash").toString())) {
             fail(error, QStringLiteral("Choose different pictures for each gallery position.")); break;
@@ -168,9 +186,12 @@ QVariantMap HdArtistArtStore::prepare(const QString &root, const QVariantMap &dr
     if (background.isEmpty() || thumbnail.isEmpty() || gallery.size() != gallerySources.size() || (error && !error->isEmpty())) {
         QDir(directory).removeRecursively(); return {};
     }
+    // A plain list, as JSON reads it back, so saved and live manifests compare equal.
+    QVariantList galleryIds;
+    for (const auto &id : std::as_const(slotIds)) galleryIds.append(id);
     return {{"schema", 1}, {"profile", 1}, {"setId", setId}, {"catalogGuid", catalog},
             {"revision", revision}, {"background", background}, {"thumbnail", thumbnail},
-            {"gallery", gallery}, {"biography", biography}};
+            {"gallery", gallery}, {"galleryIds", galleryIds}, {"biography", biography}};
 }
 
 QVariantMap HdArtistArtStore::readSnapshot(const QVariantMap &manifest, QString *error) {
@@ -225,4 +246,11 @@ QVariantMap HdArtistArtStore::readSnapshot(const QVariantMap &manifest, QString 
     }
     snapshot.insert("background", background); snapshot.insert("thumbnail", thumbnail); snapshot.insert("gallery", gallery);
     return snapshot;
+}
+
+bool HdArtistArtStore::isPlaceholderArtist(const QString &name) {
+    const QString trimmed = name.trimmed();
+    return trimmed.isEmpty()
+        || trimmed.compare(QStringLiteral("Unknown Artist"), Qt::CaseInsensitive) == 0
+        || trimmed.compare(QStringLiteral("{09316835-3188-481c-a359-0f8d2a937ac8}"), Qt::CaseInsensitive) == 0;
 }

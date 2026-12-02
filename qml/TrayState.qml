@@ -55,14 +55,20 @@ QtObject {
     // Builder rows also contain newly added unsaved members. Resolve their
     // full library metadata by ID before editing or transferring so missing
     // genre/year/album-artist fields never erase existing tags.
+    // The native model looks rows up by ID; a stand-in offers only the whole
+    // snapshot (copying the whole library per lookup froze large libraries).
     function trackFor(id) {
-        const row = LibraryService.tracks.rowsSnapshot().find(t => t.libraryId === id)
+        const tracks = LibraryService.tracks
+        const row = tracks.indexed === true ? tracks.rowById(id)
+                                            : tracks.rowsSnapshot().find(t => t.libraryId === id)
         return row ? Object.assign({}, row, {id: row.libraryId}) : null
     }
     function refreshMetadata() {
         if (!building) return
         const byId = ({})
-        for (const t of LibraryService.tracks.rowsSnapshot())
+        const source = LibraryService.tracks
+        for (const t of source.indexed === true ? source.rowsByIds(tracks.map(t => t.id))
+                                                : source.rowsSnapshot())
             byId[t.libraryId] = t
         tracks = tracks.map(t => byId[t.id]
             ? Object.assign({}, byId[t.id], {id: t.id, playlistEntryId: t.playlistEntryId}) : t)

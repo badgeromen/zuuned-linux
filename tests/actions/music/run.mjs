@@ -46,6 +46,16 @@ const stubs = {
     property var genresList: []
     property var artPaths: ({})
     property var artistImages: ({})
+    property int artRevision: 0
+    property int artworkStatusRevision: 0
+    property int artistImagesRevision: 0
+    onArtPathsChanged: artRevision++
+    onArtistImagesChanged: artistImagesRevision++
+    function albumArtUrl(artist, album) { return artPaths[artKey(artist, album)] || "" }
+    function artUrlForKey(key) { return artPaths[key] || "" }
+    function albumArtworkState(artist, album) { return ({}) }
+    function artistArtworkState(name) { return ({}) }
+    function artistImageUrl(name) { return artistImages[name.toLowerCase()] || "" }
     property var playlists: []
     property var playlistRows: ({})
     property var collectionArts: ({})
@@ -130,6 +140,8 @@ for (const [name, body] of Object.entries(stubs)) {
 }
 writeFileSync(join(moduleDir, 'ArtworkRequest.qml'), readFileSync(join(repo, 'tests/artwork-print/stubs/ArtworkRequest.qml')));
 qmldir += 'ArtworkRequest 1.0 ArtworkRequest.qml\n';
+writeFileSync(join(moduleDir, 'SongListModel.qml'), readFileSync(join(testDir, 'stubs/SongListModel.qml')));
+qmldir += 'SongListModel 1.0 SongListModel.qml\n';
 writeFileSync(join(moduleDir, 'qmldir'), qmldir);
 try {
   const result = spawnSync('/usr/lib/qt6/bin/qmltestrunner', [

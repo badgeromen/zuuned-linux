@@ -24,7 +24,7 @@ Item {
     }
     function refreshAlbums() { albums = LibraryService.customPhotoAlbums() }
     Component.onCompleted: refreshAlbums()
-    Connections { target: LibraryService; function onLibraryChanged() { tray.refreshAlbums() } }
+    Connections { target: LibraryService; function onPhotosChanged() { tray.refreshAlbums() } }
     Connections {
         target: PhotoTrayState
         function onPulsed() { pulseAnimation.restart() }

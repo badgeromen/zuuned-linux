@@ -27,6 +27,11 @@ ColumnLayout {
     readonly property bool isRemoval: type === "podcast-removal"
     readonly property bool isGrouped: !!groupInfo && groupInfo.count >= 2
     readonly property bool entryInFlight: status === "preparing" || status === "transcoding" || status === "syncing" || status === "removing"
+    // Left unsent when sending stopped early (the Zune full, refusals in a
+    // row): still queued for the next sync, so not shown as an error.
+    readonly property bool notSent: status === "failed" && statusNote.startsWith("not sent:")
+    readonly property int groupNotSent: groupInfo ? (groupInfo.notSentCount || 0) : 0
+    readonly property int groupFailed: groupInfo ? groupInfo.failedCount - groupNotSent : 0
     readonly property bool headerShown: isGrouped && groupInfo.firstEntryId === entryId
     readonly property bool rowShown: isRemoval || !isGrouped || expanded || entryInFlight
     readonly property string groupNoun: groupInfo && groupInfo.kind === "series" ? "season"
@@ -40,8 +45,12 @@ ColumnLayout {
             : groupInfo.kind === "photos" ? "photos" : "tracks"
         if (groupInfo.kind === "podcast-removals")
             return groupInfo.doneCount + "/" + groupInfo.count + " removed from Zune"
-        const count = groupInfo.failedCount > 0
-            ? groupInfo.failedCount + " failed / " + groupInfo.count
+        if (groupInfo.artistPendingCount > 0) return (groupInfo.subtitle ? groupInfo.subtitle + " · " : "") + "finishing artist sync"
+        if (groupInfo.artworkWarningCount > 0) return "music sent · artwork incomplete"
+        const count = groupFailed > 0
+            ? groupFailed + " failed / " + groupInfo.count
+            : groupNotSent > 0
+            ? groupNotSent + " not sent / " + groupInfo.count
             : groupInfo.doneCount > 0
                 ? groupInfo.doneCount + "/" + groupInfo.count + " done"
                 : groupInfo.count + " " + noun
@@ -200,7 +209,8 @@ ColumnLayout {
                         objectName: "queueGroupDetail"
                         text: entry.groupDetail
                         font.pixelSize: Theme.customizeCaptionSize
-                        color: entry.groupInfo.failedCount > 0 ? Theme.pink
+                        color: entry.groupFailed > 0 ? Theme.pink
+                            : entry.groupNotSent > 0 ? Theme.warning
                             : entry.groupInfo.doneCount >= entry.groupInfo.count ? Theme.green
                             : Theme.textSecondary
                         elide: Text.ElideRight
@@ -277,11 +287,12 @@ ColumnLayout {
                         }
                     }
                     Text {
-                        visible: (entry.isRemoval || entry.status === "failed" || entry.status === "sent") && entry.statusNote !== ""
+                        visible: (entry.isRemoval || entry.status === "failed" || entry.status === "sent" || entry.status === "artist-pending" || entry.status === "artwork-warning") && entry.statusNote !== ""
                         objectName: "queueEntryStatusNote"
                         text: entry.statusNote
                         font.pixelSize: Theme.customizeCaptionSize
                         color: entry.status === "removed" ? Theme.green
+                            : entry.notSent ? Theme.warning
                             : entry.status === "removal-unconfirmed" || !entry.isRemoval ? Theme.activePink : Theme.textSecondary
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -290,10 +301,11 @@ ColumnLayout {
                 Text {
                     Layout.preferredWidth: Theme.spaceMd
                     Layout.alignment: Qt.AlignTop
-                    text: entry.entryInFlight ? "" : (entry.status === "verified" || entry.status === "removed") ? "✓"
+                    text: entry.status === "artist-pending" ? "…" : entry.status === "artwork-warning" ? "!" : entry.entryInFlight ? "" : entry.notSent ? "–" : (entry.status === "verified" || entry.status === "removed") ? "✓"
                         : (entry.status === "sent" || entry.status === "removal-unconfirmed") ? "!" : entry.status === "failed" ? "✕" : (entry.status === "skipped" || entry.status === "not-removed") ? "–" : "•"
                     font.pixelSize: Theme.spaceMd
                     color: entry.status === "verified" || entry.status === "removed" ? Theme.green
+                        : entry.notSent ? Theme.warning
                         : entry.status === "failed" ? Theme.pink : Theme.textDim
                 }
                 RemoveAction { Layout.alignment: Qt.AlignTop }

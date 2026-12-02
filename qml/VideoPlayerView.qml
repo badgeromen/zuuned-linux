@@ -236,8 +236,12 @@ Rectangle {
                         cursorShape: Qt.PointingHandCursor
                         hoverEnabled: true
                         onClicked: {
-                            VideoPlayerService.jumpTo(slot.modelData.idx)
+                            // jumpTo moves queueIndex, which rebuilds the
+                            // slots and destroys this delegate at once:
+                            // nothing in it can run after the jump.
+                            const target = slot.modelData.idx
                             playerRoot.showControls()
+                            VideoPlayerService.jumpTo(target)
                         }
                     }
                 }

@@ -7,6 +7,7 @@
  */
 
 #include "zune_internal.h"
+#include "hd/hd_artist_index.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -27,6 +28,8 @@ static const char *display_name(const zune_upload_t *up) {
 int zune_smuggle_core(ZuneDevice *dev, const zune_upload_t *up, uint32_t *out_handle)
 {
     *out_handle = 0;
+    /* The firmware may file the new object under artists of its own. */
+    artist_index_drop(dev);
     /* Open once and keep the descriptor: every attempt sends these bytes, and
      * a source that changed size since it was measured is refused up front. */
     int fd = open(up->path, O_RDONLY | O_CLOEXEC);
@@ -106,6 +109,9 @@ int zune_smuggle_core(ZuneDevice *dev, const zune_upload_t *up, uint32_t *out_ha
             if (zune_wound_is_mortal(failure))
                 break;
         }
+        /* An answer that arrives after its read gave up is skipped by the
+         * PTP layer (its transaction ID is not theirs), so the retry and the
+         * cleanup above read their own answers. */
         if (attempt < 3) {
             zune_unjam(dev);
             usleep(500000);

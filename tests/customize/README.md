@@ -117,3 +117,18 @@ gate: it uses the production MusicBrainz/Fanart/CAA clients with temporary cache
 and the bundled project key. It never constructs LibraryService or DeviceService.
 Ordinary tests use fixtures; see `tests/music-identity/README.md` for provider and
 portrait-race coverage without live requests.
+
+## HD discovery menu (2026-10-21)
+
+The QML suite passes 70 checks, including cached automatic pictures without a
+save, preserved manual selections/revisions, staged role choices, duplicate
+gallery sources, stale/closed preview rejection and explicit lookup while off.
+The native backend passes 69 checks, including automatic/manual separation,
+latest-request correlation and unchanged saved identity/portrait/preferences.
+The discovery worker's retry/status gates live in `tests/hd-artist-discovery/`.
+Rendered X11/OpenGL review used real cached photos; it did not access USB.
+
+The portrait-fallback follow-up passes 71 QML checks and 72 native assertions.
+It verifies that the fallback is labeled honestly, the real service passes its
+original cached portrait for an unmatched artist, and preview preserves image
+bytes, identity and the disabled automatic-sync preference.

@@ -140,6 +140,62 @@ int main(int argc, char **argv) {
     check(movieKeys.contains(QStringLiteral("pilot")) && !movieKeys.contains(keyA),
           "movie title matching remains separate from an episode key");
 
+    // Movies shelf (2026-12-01): a movie shows from the moment it is
+    // scanned. Only looked-up movies used to be listed, so 9,801 movies
+    // waiting for lookups (or offline) left the Movies tab empty.
+    {
+        const auto video = [](const char *category, bool cached, int tmdbId) {
+            LibVideo v;
+            v.filename = QStringLiteral("Some Movie (2001).mkv");
+            v.category = QLatin1String(category);
+            v.tmdbCached = cached;
+            v.tmdbId = tmdbId;
+            return v;
+        };
+        check(VideoBrowserModel::onMovieShelf(video("movie", false, 0))
+              && VideoBrowserModel::onMovieShelf(video("", false, 0)),
+              "a movie waiting for its TMDB lookup is on the Movies shelf");
+        check(VideoBrowserModel::onMovieShelf(video("movie", true, 0))
+              && VideoBrowserModel::onMovieShelf(video("movie", true, 603))
+              && VideoBrowserModel::onMovieShelf(video("movie", false, -1)),
+              "unmatched, matched and not-on-TMDB movies are on the Movies shelf");
+        LibVideo episode = video("", false, 0);
+        episode.series = QStringLiteral("Show A");
+        episode.episode = 1;
+        check(!VideoBrowserModel::onMovieShelf(video("tv", false, 0))
+              && !VideoBrowserModel::onMovieShelf(episode)
+              && !VideoBrowserModel::onMovieShelf(video("music_video", false, 0))
+              && !VideoBrowserModel::onMovieShelf(video("other", false, 0)),
+              "TV episodes and videos filed as music videos or other stay off the Movies shelf");
+
+        // Every lookup round reloads the rows. One that found nothing (all
+        // of them offline) changes only bookkeeping and must not rebuild
+        // every video list: with the movies listed that froze the window
+        // 0.1-0.3 s per round.
+        QVector<LibVideo> before{video("movie", false, 0), episode};
+        before[0].id = 1;
+        before[1].id = 2;
+        QVector<LibVideo> after = before;
+        after[0].lookupAttempts = 3;
+        after[0].lastLookupAt = 1764590000;
+        after[1].lookupAttempts = 1;
+        check(sameButLookupBookkeeping(before, after)
+              && after[0].lookupAttempts == 3 && after[0].lastLookupAt == 1764590000
+              && after[1].lookupAttempts == 1,
+              "a lookup round that found nothing does not republish the videos (rows read stay intact)");
+        QVector<LibVideo> matched = after;
+        matched[0].tmdbCached = true;
+        matched[0].tmdbId = 603;
+        matched[0].tmdbTitle = QStringLiteral("Some Movie");
+        QVector<LibVideo> probed = after;
+        probed[1].durationMs = 1320000;
+        QVector<LibVideo> fewer = after;
+        fewer.removeLast();
+        check(!sameButLookupBookkeeping(before, matched) && !sameButLookupBookkeeping(before, probed)
+              && !sameButLookupBookkeeping(before, fewer),
+              "a match, a probe result or a removed video republishes the videos");
+    }
+
     check(VideoIdentity::matchesInterruptedFile(showA,
               showA.value(QStringLiteral("filename")).toString().toUpper()),
           "interrupted-send lookup uses the exact filename case-insensitively");

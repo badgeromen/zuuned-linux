@@ -5,9 +5,11 @@
 #include "library/ArtistImageService.h"
 #include "library/ArtworkHttp.h"
 #include "artwork/HdArtistArtStore.h"
+#include "artwork/HdArtistArtDiscovery.h"
 #include "library/LibraryDb.h"
 #include "library/LibraryScanner.h"
 #include "library/LocalTrackModel.h"
+#include "library/MusicSnapshot.h"
 #include "library/MusicIdentityClient.h"
 #include "library/TmdbClient.h"
 #include "library/VideoMatcher.h"
@@ -39,6 +41,9 @@
 #include <QUrlQuery>
 #include <QUuid>
 #include <QtConcurrent/QtConcurrent>
+#include <algorithm>
+#include <climits>
+#include <utility>
 #include <cmath>
 
 extern "C" {
@@ -52,6 +57,22 @@ LibraryService::LibraryService(QObject *parent) : QObject(parent) {
 
     m_db = new LibraryDb;
     m_db->open();
+    m_dbPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+             + QStringLiteral("/library.db");
+    m_reloadPool.setMaxThreadCount(1);
+
+    // QML reads the revisions only to depend on these signals (Qt notifies
+    // bindings before connections, so a binding may still see the old count).
+    connect(this, &LibraryService::artChanged, this, [this] { ++m_artRevision; });
+    connect(this, &LibraryService::artworkStatusChanged, this, [this] { ++m_artworkStatusRevision; });
+    connect(this, &LibraryService::artistImagesChanged, this, [this] { ++m_artistImagesRevision; });
+    m_artworkStatusNotify = new QTimer(this);
+    m_artworkStatusNotify->setSingleShot(true);
+    m_artworkStatusNotify->setInterval(150);
+    connect(m_artworkStatusNotify, &QTimer::timeout, this, &LibraryService::artworkStatusChanged);
+    m_reloadTimer = new QTimer(this);
+    m_reloadTimer->setSingleShot(true);
+    connect(m_reloadTimer, &QTimer::timeout, this, &LibraryService::flushReloads);
 
     // W24: migrate legacy pending notes into ordered DB slots. The first
     // reloadFromDb resolves any tracks that arrived before this launch.
@@ -79,6 +100,9 @@ LibraryService::LibraryService(QObject *parent) : QObject(parent) {
     m_artworkDiscovery->setSingleShot(true);
     m_artworkDiscovery->setInterval(750);
     connect(m_artworkDiscovery, &QTimer::timeout, this, &LibraryService::discoverMissingArtwork);
+    m_artworkPassSlice = new QTimer(this);
+    m_artworkPassSlice->setInterval(0);
+    connect(m_artworkPassSlice, &QTimer::timeout, this, &LibraryService::artworkPassSlice);
     m_art = new AlbumArtService(this);
     connect(m_art, &AlbumArtService::artReady, this,
             [this](const QString &artist, const QString &album,
@@ -117,19 +141,19 @@ LibraryService::LibraryService(QObject *parent) : QObject(parent) {
         m_scanCurrentFile = file;
         emit scanChanged();
     });
+    // Each chunk asks for a refresh of what it changed; requests merge and,
+    // during the scan, are spaced so the window keeps drawing. One full
+    // reload per 64 songs queued thousands of reloads behind a busy window
+    // (100,000 songs: 93+ minutes frozen after a 19-minute scan).
     connect(m_scanner, &LibraryScanner::chunkCommitted, this,
-            [this] {
+            [this](int kinds) {
         m_scanCommittedChunk = true;   // real content landed this scan
-        reloadFromDb();
-        reloadVideos();
-        pokeVideoConsumers();
+        requestReload(((kinds & LibraryScanner::ChangedMusic) ? ReloadMusic : 0)
+                      | ((kinds & LibraryScanner::ChangedVideos) ? ReloadVideos : 0)
+                      | ((kinds & LibraryScanner::ChangedPhotos) ? ReloadPhotos : 0));
     });
     connect(m_scanner, &LibraryScanner::finished, this,
             [this](int tracksAdded, int tracksUpdated, int photosAdded) {
-        m_scanning = false;
-        m_scanStage.clear();
-        m_scanCurrentFile.clear();
-        emit scanChanged();
         // Settings → Library "Duplicate formats": every scan ends with
         // a resolve pass, so flipping back to keepBoth + rescan
         // resurrects the dropped format.
@@ -151,19 +175,27 @@ LibraryService::LibraryService(QObject *parent) : QObject(parent) {
         const bool changed = tracksAdded > 0 || tracksUpdated > 0
                              || photosAdded > 0 || dupDropped > 0
                              || m_scanCommittedChunk;
-        if (changed) {
-            reloadFromDb();
-            reloadVideos();
-        }
         m_scanCommittedChunk = false;
-        pokeVideoConsumers();
-        if (tracksAdded > 0 || photosAdded > 0)
-            emit scanFoundNew(tracksAdded, photosAdded);
-        // Folders added during this pass queued a follow-up.
-        if (m_rescanPending) {
-            m_rescanPending = false;
-            rescan();
-        }
+        // The scan ends once its last changes are published: `scanning`
+        // turns false with the lists already up to date.
+        auto done = [this, tracksAdded, photosAdded] {
+            m_scanning = false;
+            m_scanStage.clear();
+            m_scanCurrentFile.clear();
+            emit scanChanged();
+            pokeVideoConsumers();
+            if (tracksAdded > 0 || photosAdded > 0)
+                emit scanFoundNew(tracksAdded, photosAdded);
+            // Folders added during this pass queued a follow-up.
+            if (m_rescanPending) {
+                m_rescanPending = false;
+                rescan();
+            }
+        };
+        if (changed)
+            requestReload(ReloadMusic | ReloadVideos | ReloadPhotos, done, /*urgent=*/true);
+        else
+            done();
     });
     connect(m_scanner, &LibraryScanner::failed, this,
             [this](const QString &err) {
@@ -176,6 +208,28 @@ LibraryService::LibraryService(QObject *parent) : QObject(parent) {
         }
     });
 
+    m_hdArtworkDiscovery = new HdArtistArtDiscovery(
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/hd-artist-art-auto", this);
+    connect(m_hdArtworkDiscovery, &HdArtistArtDiscovery::finished, this,
+        [this](const QString &artist, const QVariantMap &manifest, const QString &status) {
+            const auto identity = m_db->collectionCustomization("artist", ArtistImageService::cacheKey(artist))
+                .value("identity").toMap();
+            const bool automaticEnabled = !identity.value("_hdArtistArtDisabled").toBool()
+                && QSettings().value("hdArtistArtAutomatic", true).toBool();
+            if (!m_hdArtworkPreviewRequestId.isEmpty()
+                && m_hdArtworkPreviewArtist.compare(artist.trimmed(), Qt::CaseInsensitive) == 0) {
+                const bool permitted = automaticEnabled || m_hdArtworkPreviewExplicit;
+                emit hdArtistArtworkPreviewReady(m_hdArtworkPreviewRequestId, m_hdArtworkPreviewArtist,
+                    permitted ? manifest : QVariantMap{}, permitted ? status : QStringLiteral("disabled"));
+            }
+            const auto manual = identity.value("_hdArtistArt").toMap();
+            if (!manual.isEmpty()) { emit hdArtistArtworkReady(artist, manual, "ready"); return; }
+            if (identity.value("_hdArtistArtDisabled").toBool()
+                || !QSettings().value("hdArtistArtAutomatic", true).toBool()) {
+                emit hdArtistArtworkReady(artist, {}, "disabled"); return;
+            }
+            emit hdArtistArtworkReady(artist, manifest, status);
+        });
     m_artistImagesSvc = new ArtistImageService(this);
     connect(m_artistImagesSvc, &ArtistImageService::discoveryResult, this,
         [this](const QString &name, const QVariantMap &result) {
@@ -195,6 +249,9 @@ LibraryService::LibraryService(QObject *parent) : QObject(parent) {
         m_artistImages.insert(name.toLower(),
                               url);
         emit artistImagesChanged();
+        // Portraits can finish after the HD lookup. Reconsider its fallback
+        // using the new local revision, without touching an active sync snapshot.
+        requestHdArtistArtwork(name, false);
     });
 
     m_scanThread.start();
@@ -206,9 +263,15 @@ LibraryService::LibraryService(QObject *parent) : QObject(parent) {
     m_matcher->moveToThread(&m_matcherThread);
     connect(&m_matcherThread, &QThread::finished, m_matcher, &QObject::deleteLater);
     connect(m_matcher, &VideoMatcher::updatesCommitted, this,
-            [this](int) { reloadVideos(); });
+            [this](int) { requestReload(ReloadVideos); });
     connect(m_matcher, &VideoMatcher::matchBatchFinished, this, [this] {
         m_matchBusy = false;
+        // The next lookup round picks rows from m_videos: publish this
+        // batch's writes first, or it would send the same rows again.
+        if (m_reloadKinds & ReloadVideos) {
+            m_reloadKinds &= ~ReloadVideos;
+            reloadVideos();
+        }
         // 500ms breather between rounds; backoff prevents re-picking the
         // same failed rows immediately.
         QTimer::singleShot(500, this, [this] { pokeVideoConsumers(); });
@@ -286,6 +349,7 @@ void LibraryService::rearmFolderWatcher() {
 }
 
 void LibraryService::requestArtistImage(const QString &name) {
+    requestHdArtistArtwork(name, false);
     const QVariantMap context{{"name", name}};
     const auto input = artworkContext(QStringLiteral("artist"), context);
     if (m_artistImagesSvc->cachedPath(name).isEmpty()
@@ -333,11 +397,8 @@ QVariantMap LibraryService::artworkContext(const QString &kind, const QVariantMa
             identity.insert("artistMbid", artistChoice.value("providerId", artistChoice.value("mbid")));
     } else {
         QStringList albums;
-        for (const auto &value : std::as_const(m_albumsList)) {
-            const auto row = value.toMap();
-            if (row.value("artArtist").toString().compare(context.value("name").toString(), Qt::CaseInsensitive) == 0)
-                albums.append(row.value("artAlbum").toString());
-        }
+        for (const auto &album : m_albumsByOwner.value(context.value("name").toString().toCaseFolded()))
+            albums.append(album.second);
         albums.removeDuplicates(); albums.sort(Qt::CaseInsensitive);
         identity.insert("_libraryAlbums", albums);
     }
@@ -363,14 +424,14 @@ bool LibraryService::restoreArtworkResult(const QString &kind, const QVariantMap
         || (status != QLatin1String("needsMatch") && status != QLatin1String("noArtwork"))) return false;
     auto &states = kind == QLatin1String("album") ? m_albumArtworkStatus : m_artistArtworkStatus;
     const QString key = artworkDisplayKey(kind, context);
-    if (states.value(key).toMap() != saved) { states.insert(key, saved); emit artworkStatusChanged(); }
+    if (states.value(key).toMap() != saved) { states.insert(key, saved); artworkStatusTouched(); }
     return true;
 }
 
 void LibraryService::recordArtworkResult(const QString &kind, const QVariantMap &context, const QVariantMap &result) {
     auto &states = kind == QLatin1String("album") ? m_albumArtworkStatus : m_artistArtworkStatus;
     const QString key = artworkDisplayKey(kind, context);
-    if (states.value(key).toMap() != result) { states.insert(key, result); emit artworkStatusChanged(); }
+    if (states.value(key).toMap() != result) { states.insert(key, result); artworkStatusTouched(); }
     const QString status = result.value("status").toString();
     if (status == QLatin1String("lookingUp") || status == QLatin1String("checkingLocal") || status.isEmpty()) return;
     const QString storageKey = artworkStorageKey(kind, context);
@@ -578,7 +639,10 @@ QVariantList LibraryService::customAlbumPhotos(double id) {
 }
 
 QVariantMap LibraryService::photoAlbumResult(bool success) {
-    if (success) emit libraryChanged();
+    if (success) {
+        emit libraryChanged();
+        emit photosChanged();
+    }
     QString error;
     if (!success) {
         error = m_db ? m_db->lastError() : QString();
@@ -715,8 +779,9 @@ void LibraryService::deletePhotos(const QVariantList &ids) {
         return;
     for (const QVariant &v : ids)
         m_db->removePhoto(qint64(v.toDouble()), /*exclude=*/true);
-    m_photoCount = m_db->allPhotos().size();
+    m_photoCount = m_db->photoCount();
     emit libraryChanged();
+    emit photosChanged();
 }
 
 void LibraryService::saveVideoPosition(qint64 libraryId, int positionMs,
@@ -751,10 +816,13 @@ void LibraryService::ensureGvfsMounts() {
 
 LibraryService::~LibraryService() {
     m_scanner->cancel();
+    m_matcher->requestStop();   // any thread; the batch ends without writing
     m_scanThread.quit();
     m_scanThread.wait(5000);
     m_matcherThread.quit();
-    m_matcherThread.wait(5000);
+    if (!m_matcherThread.wait(30000))
+        fprintf(stderr, "[library] video matcher did not stop within 30 s\n");
+    m_reloadPool.waitForDone();
     delete m_db;
 }
 
@@ -816,6 +884,7 @@ void LibraryService::removeWatchFolder(double id) {
     reloadFolders();
     reloadFromDb();     // music lists + photo count + libraryChanged
     reloadVideos();     // video models + videosChanged
+    emit photosChanged();
     rearmFolderWatcher();
 }
 
@@ -860,6 +929,31 @@ void LibraryService::rescan() {
 
 QString LibraryService::artKey(const QString &artist, const QString &album) {
     return artist.toLower() + QLatin1Char('\n') + album.toLower();
+}
+
+QString LibraryService::albumArtUrl(const QString &artist, const QString &album) const {
+    return m_artPaths.value(artKey(artist, album)).toString();
+}
+
+QString LibraryService::artUrlForKey(const QString &key) const {
+    return m_artPaths.value(key).toString();
+}
+
+QVariantMap LibraryService::albumArtworkState(const QString &artist, const QString &album) const {
+    return m_albumArtworkStatus.value(artKey(artist, album)).toMap();
+}
+
+QVariantMap LibraryService::artistArtworkState(const QString &name) const {
+    return m_artistArtworkStatus.value(name.toLower()).toMap();
+}
+
+QString LibraryService::artistImageUrl(const QString &name) const {
+    return m_artistImages.value(name.toLower()).toString();
+}
+
+void LibraryService::artworkStatusTouched() {
+    // The maps are already current for C++ readers; QML hears once per burst.
+    if (!m_artworkStatusNotify->isActive()) m_artworkStatusNotify->start();
 }
 
 qint64 LibraryService::matchTrackId(const QString &artist, const QString &album,
@@ -1029,7 +1123,7 @@ void LibraryService::requestArt(const QString &artist, const QString &album,
     if (!trackFilepath.isEmpty() && !sources.contains(trackFilepath)) sources.prepend(trackFilepath);
     if (!m_albumArtworkStatus.contains(key)) {
         m_albumArtworkStatus.insert(key, QVariantMap{{"status", "checkingLocal"}});
-        emit artworkStatusChanged();
+        artworkStatusTouched();
     }
     m_art->requestSources(artist, album, sources);
 }
@@ -1037,14 +1131,43 @@ void LibraryService::requestArt(const QString &artist, const QString &album,
 void LibraryService::discoverMissingArtwork() {
     // Both setup and later imports use this path. Local extraction is queued
     // first; only an exhausted local album request can start online lookup.
+    // A new pass replaces one still running: it covers the current library.
+    m_artworkPassAlbums.clear();
+    m_artworkPassAlbums.reserve(m_albumsList.size());
     for (const auto &value : std::as_const(m_albumsList)) {
         const auto row = value.toMap();
-        requestArt(row.value(QStringLiteral("artArtist")).toString(),
-                   row.value(QStringLiteral("artAlbum")).toString(),
-                   row.value(QStringLiteral("firstTrackPath")).toString());
+        m_artworkPassAlbums.append({row.value(QStringLiteral("artArtist")).toString(),
+                                    row.value(QStringLiteral("artAlbum")).toString(),
+                                    row.value(QStringLiteral("firstTrackPath")).toString()});
     }
+    m_artworkPassArtists.clear();
+    m_artworkPassArtists.reserve(m_artistsList.size());
     for (const auto &value : std::as_const(m_artistsList))
-        requestArtistImage(value.toMap().value(QStringLiteral("name")).toString());
+        m_artworkPassArtists.append(value.toMap().value(QStringLiteral("name")).toString());
+    m_artworkPassCursor = 0;
+    m_artworkPassSlice->start();
+}
+
+void LibraryService::artworkPassSlice() {
+    QElapsedTimer slice;
+    slice.start();
+    const qsizetype albums = m_artworkPassAlbums.size();
+    const qsizetype total = albums + m_artworkPassArtists.size();
+    while (m_artworkPassCursor < total && slice.elapsed() < 8) {
+        const qsizetype i = m_artworkPassCursor++;
+        if (i < albums) {
+            const ArtworkPassAlbum &album = m_artworkPassAlbums.at(i);
+            requestArt(album.artist, album.album, album.firstTrackPath);
+        } else {
+            requestArtistImage(m_artworkPassArtists.at(i - albums));
+        }
+    }
+    if (m_artworkPassCursor >= total) {
+        m_artworkPassSlice->stop();
+        m_artworkPassAlbums.clear();
+        m_artworkPassArtists.clear();
+        m_artworkPassCursor = 0;
+    }
 }
 
 void LibraryService::retryMissingArtwork() {
@@ -1091,97 +1214,47 @@ void LibraryService::reloadFolders() {
 }
 
 void LibraryService::reloadFromDb() {
-    const QVector<LibTrack> rows = m_db->allTracks();
-    const bool identitiesChanged = m_localTrackIdentities.replaceRows(rows);
-    m_tracks->setRows(rows);
-    if (m_tracks->displayRows().size() < rows.size())
+    ++m_musicGeneration;            // a build in flight read older rows
+    m_reloadKinds &= ~ReloadMusic;
+    applyMusicSnapshot(MusicSnapshots::build(*m_db, m_localTrackIdentities,
+                                             m_albumArtSources, m_albumMatchingEvidence));
+    for (auto &after : std::exchange(m_musicBuildWaiters, {})) after();
+}
+
+void LibraryService::applyMusicSnapshot(MusicSnapshot snapshot) {
+    if (!snapshot.ok) return;
+    m_localTrackIdentities = std::move(snapshot.identities);
+    m_tracks->setGroupedRows(std::move(snapshot.rows), std::move(snapshot.grouped.rows),
+                             std::move(snapshot.grouped.representatives), std::move(snapshot.orders));
+    const QPair<qsizetype, qsizetype> copies{m_tracks->rows().size(), m_tracks->displayRows().size()};
+    if (copies.second < copies.first && copies != m_loggedCopies)
         fprintf(stderr, "[library] verified music copies: %lld source rows, %lld displayed songs\n",
-                static_cast<long long>(rows.size()),
-                static_cast<long long>(m_tracks->displayRows().size()));
-    QSet<qint64> visibleIds;
-    QHash<qint64, const LibTrack *> visibleTracks;
-    for (const auto &track : m_tracks->displayRows()) {
-        visibleIds.insert(track.id);
-        visibleTracks.insert(track.id, &track);
-    }
+                static_cast<long long>(copies.first), static_cast<long long>(copies.second));
+    m_loggedCopies = copies;
 
-    // Grouped lists — same shapes DeviceWorker produces, with the LOCAL
-    // album identity: COALESCE(albumartist, artist).
-    QMap<QString, int> artistCounts, genreCounts;
-    struct AlbumAgg {
-        QString name, albumartist, firstTrackPath;
-        int count = 0;
-    };
-    QMap<QString, AlbumAgg> albumAgg;
-    const auto previousArtSources = m_albumArtSources;
-    m_albumArtSources.clear();
-    const auto previousEvidence = m_albumMatchingEvidence;
-    m_albumMatchingEvidence.clear();
-
-    for (const LibTrack &t : rows) {
-        const LibTrack &logical = *visibleTracks.value(m_tracks->representativeId(t.id), &t);
-        const QString artist =
-            logical.artist.isEmpty() ? QStringLiteral("Unknown Artist") : logical.artist;
-        const QString albumArtist = logical.albumartist.isEmpty() ? artist : logical.albumartist;
-        // Artists pivot groups by ALBUMARTIST — the album's owner.
-        // Featured/helper artists on individual tracks don't become
-        // library artists (they'd explode a real library into 1000s).
-        const bool visible = visibleIds.contains(t.id);
-        if (visible) artistCounts[albumArtist]++;
-        if (!logical.album.isEmpty()) {
-            const QString key = albumArtist.toLower() + QLatin1Char('\n')
-                              + logical.album.toLower();
-            m_albumArtSources[artKey(albumArtist, logical.album)].append(t.filepath);
-            if (visible) {
-                auto &evidence = m_albumMatchingEvidence[key];
-                auto tracks = evidence.value("_libraryTracks").toList();
-                const QVariantMap track{{"title", t.title}, {"track", t.trackNumber}, {"disc", t.discNumber}, {"duration", t.durationMs}};
-                if (!tracks.contains(track)) tracks.append(track);
-                evidence.insert("_libraryTracks", tracks);
-                if (t.year > 0 && !evidence.contains("_libraryYear")) evidence.insert("_libraryYear", t.year);
-                AlbumAgg &agg = albumAgg[key];
-                if (agg.count == 0) {
-                    agg.name = t.album;
-                    agg.albumartist = albumArtist;
-                    agg.firstTrackPath = t.filepath;
-                }
-                agg.count++;
-            }
-        }
-        if (visible && !t.genre.isEmpty())
-            genreCounts[t.genre]++;
-    }
-
-    for (auto it = previousArtSources.cbegin(); it != previousArtSources.cend(); ++it) {
-        if (m_albumArtSources.value(it.key()) == it.value()
-            && m_albumMatchingEvidence.value(it.key()) == previousEvidence.value(it.key())) continue;
-        m_albumArtworkStatus.remove(it.key());
-        const qsizetype split = it.key().indexOf('\n');
-        m_onlineAlbumArt->invalidate(it.key().left(split), it.key().mid(split + 1));
-        m_artistImagesSvc->invalidate(it.key().left(split));
-        m_artistArtworkStatus.remove(it.key().left(split));
+    m_albumArtSources = std::move(snapshot.artSources);
+    m_albumMatchingEvidence = std::move(snapshot.evidence);
+    for (const QString &key : std::as_const(snapshot.changedArtKeys)) {
+        m_albumArtworkStatus.remove(key);
+        const qsizetype split = key.indexOf('\n');
+        m_onlineAlbumArt->invalidate(key.left(split), key.mid(split + 1));
+        m_artistImagesSvc->invalidate(key.left(split));
+        m_artistArtworkStatus.remove(key.left(split));
     }
     m_artworkDiscovery->start();
-    m_artistsList.clear();
-    for (auto it = artistCounts.cbegin(); it != artistCounts.cend(); ++it)
-        m_artistsList.append(QVariantMap{{"name", it.key()},
-                                         {"count", it.value()}});
-    m_albumsList.clear();
-    for (auto it = albumAgg.cbegin(); it != albumAgg.cend(); ++it)
-        m_albumsList.append(QVariantMap{
-            {"name", it->name},
-            {"subtitle", it->albumartist},
-            {"count", it->count},
-            {"artArtist", it->albumartist},
-            {"artAlbum", it->name},
-            {"firstTrackPath", it->firstTrackPath}});
-    m_genresList.clear();
-    for (auto it = genreCounts.cbegin(); it != genreCounts.cend(); ++it)
-        m_genresList.append(QVariantMap{{"name", it.key()},
-                                        {"count", it.value()}});
+    m_artistsList = std::move(snapshot.artists);
+    m_albumsList = std::move(snapshot.albums);
+    m_albumsByOwner.clear();
+    for (const auto &value : std::as_const(m_albumsList)) {
+        const auto row = value.toMap();
+        const QString owner = row.value(QStringLiteral("artArtist")).toString();
+        m_albumsByOwner[owner.toCaseFolded()].append({owner, row.value(QStringLiteral("artAlbum")).toString()});
+    }
+    m_genresList = std::move(snapshot.genres);
 
-    m_photoCount = m_db->allPhotos().size();
-    if (identitiesChanged) {
+    const bool photosChangedCount = m_photoCount != snapshot.photoCount;
+    m_photoCount = snapshot.photoCount;
+    if (snapshot.identitiesChanged) {
         ++m_localTrackIdentityRevision;
         emit localTrackIdentitiesChanged();
     }
@@ -1189,9 +1262,96 @@ void LibraryService::reloadFromDb() {
     // playlist they were imported for.
     resolvePendingPlaylistAdds();
     emit libraryChanged();
+    if (photosChangedCount) emit photosChanged();
     // Track deletions change playlist counts (dangling ids are skipped
     // on resolve), so refresh the playlist list alongside.
     reloadPlaylists();
+}
+
+int LibraryService::reloadGapMs() const {
+    if (m_reloadUrgent || !(m_scanning || m_probeBusy || m_matchBusy))
+        return 0;
+    // At most a fifth of the window's time goes to refreshes, and the
+    // larger the library the fewer of them (100,000 rows: one a second).
+    const qint64 rows = m_tracks->rows().size() + m_videos.size();
+    return int(std::clamp<qint64>(qMax<qint64>(4 * m_lastReloadUiMs, rows / 100), 1000, 30000));
+}
+
+void LibraryService::requestReload(int kinds, std::function<void()> after, bool urgent) {
+    m_reloadKinds |= kinds;
+    if (after) m_reloadWaiters.append(std::move(after));
+    m_reloadUrgent |= urgent;
+    if (m_reloadUrgent) {
+        m_reloadTimer->start(0);
+        return;
+    }
+    if (m_reloadTimer->isActive()) return;
+    const qint64 since = m_lastReloadClock.isValid() ? m_lastReloadClock.elapsed() : LLONG_MAX;
+    // A short pause gathers a burst of requests even when idle.
+    m_reloadTimer->start(int(qMax<qint64>(50, reloadGapMs() - since)));
+}
+
+void LibraryService::flushReloads() {
+    QElapsedTimer clock;
+    clock.start();
+    // Music waits while a build runs: that build read the rows before these
+    // changes. Its completion asks again.
+    const bool music = (m_reloadKinds & ReloadMusic) && !m_musicBuildRunning;
+    const int kinds = m_reloadKinds & (music ? ~0 : ~ReloadMusic);
+    m_reloadKinds &= ~kinds;
+    if (kinds & ReloadVideos)
+        reloadVideos();
+    if (kinds & ReloadPhotos) {
+        const int before = m_photoCount;
+        m_photoCount = m_db->photoCount();
+        emit photosChanged();
+        if (before != m_photoCount) emit libraryChanged();
+    }
+    QVector<std::function<void()>> ready;
+    if (music) {
+        m_musicBuildWaiters += std::exchange(m_reloadWaiters, {});
+        startMusicBuild();
+    } else if (!(m_reloadKinds & ReloadMusic)) {
+        ready = std::exchange(m_reloadWaiters, {});
+    }
+    if (!(m_reloadKinds & ReloadMusic)) m_reloadUrgent = false;
+    m_lastReloadUiMs = clock.elapsed();
+    m_lastReloadClock.start();
+    if (kinds & ReloadVideos)
+        pokeVideoConsumers();
+    for (auto &after : ready) after();
+}
+
+void LibraryService::startMusicBuild() {
+    m_musicBuildRunning = true;
+    const quint64 generation = ++m_musicGeneration;
+    auto *watcher = new QFutureWatcher<MusicSnapshot>(this);
+    connect(watcher, &QFutureWatcher<MusicSnapshot>::finished, this, [this, watcher, generation] {
+        watcher->deleteLater();
+        m_musicBuildRunning = false;
+        // A newer reloadFromDb published fresher rows and ran the waiters.
+        if (generation == m_musicGeneration) {
+            QElapsedTimer clock;
+            clock.start();
+            applyMusicSnapshot(watcher->future().takeResult());
+            m_lastReloadUiMs = clock.elapsed();
+            m_lastReloadClock.start();
+            for (auto &after : std::exchange(m_musicBuildWaiters, {})) after();
+        }
+        if (m_reloadKinds || !m_reloadWaiters.isEmpty())
+            requestReload(0);
+    });
+    watcher->setFuture(QtConcurrent::run(&m_reloadPool,
+        [path = m_dbPath, identities = m_localTrackIdentities, sources = m_albumArtSources,
+         evidence = m_albumMatchingEvidence] {
+            LibraryDb db;
+            if (!db.open(path)) {
+                fprintf(stderr, "[library] music refresh could not open the database: %s\n",
+                        qPrintable(db.lastError()));
+                return MusicSnapshot{};
+            }
+            return MusicSnapshots::build(db, identities, sources, evidence);
+        }));
 }
 
 QColor LibraryService::dominantColor(const QString &fileUrl) {
@@ -1391,6 +1551,7 @@ QVariantList LibraryService::playlistTracks(double id) {
             {"artist", t->artist},
             {"album", t->album},
             {"durationMs", t->durationMs},
+            {"filesize", t->filesize},
             {"trackNumber", t->trackNumber},
             {"discNumber", t->discNumber},
             {"year", t->year},
@@ -1408,8 +1569,16 @@ QString LibraryService::stillsCacheDir() const {
 }
 
 void LibraryService::reloadVideos() {
-    m_videos = m_db->allVideos();
-    emit videosChanged();
+    QVector<LibVideo> fresh = m_db->allVideos();
+    // A lookup round that found nothing (every round while offline) only
+    // counts attempts. Republishing identical rows would rebuild every
+    // video list for nothing: with 9,800 movies listed, a 0.1-0.3 s
+    // freeze every round, for as long as lookups run.
+    const bool unchanged = sameButLookupBookkeeping(m_videos, fresh);
+    m_videos = std::move(fresh);
+    m_probeCursor = 0;
+    if (!unchanged)
+        emit videosChanged();
 }
 
 void LibraryService::patchVideoRows(const QVector<qint64> &ids) {
@@ -1463,7 +1632,8 @@ void LibraryService::runProbeRound() {
     // probedAt==0 keeps unprobeable files (offline share, broken
     // container) from spinning forever — one attempt per process run.
     QVector<QPair<qint64, QString>> todo;
-    for (const LibVideo &v : std::as_const(m_videos)) {
+    for (; m_probeCursor < m_videos.size(); ++m_probeCursor) {
+        const LibVideo &v = m_videos.at(m_probeCursor);
         if (v.durationMs == 0 && v.probedAt == 0) {
             todo.append({v.id, v.filepath});
             if (todo.size() >= 64)
@@ -1478,8 +1648,8 @@ void LibraryService::runProbeRound() {
         QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
         + QStringLiteral("/library.db");
 
+    struct Probe { qint64 id; int durationMs, width, height; };
     auto future = QtConcurrent::run([todo, dbPath] {
-        struct Probe { qint64 id; int durationMs, width, height; };
         // Parallel libav header reads (each 200-500ms over SMB).
         const QList<Probe> results = QtConcurrent::blockingMapped(
             todo, std::function<Probe(const QPair<qint64, QString> &)>(
@@ -1499,13 +1669,28 @@ void LibraryService::runProbeRound() {
                 bg.updateVideoProbe(p.id, p.durationMs, p.width, p.height);
             bg.commit();
         }
+        return results;
     });
 
-    auto *watcher = new QFutureWatcher<void>(this);
-    connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher] {
+    auto *watcher = new QFutureWatcher<QList<Probe>>(this);
+    connect(watcher, &QFutureWatcher<QList<Probe>>::finished, this, [this, watcher] {
         watcher->deleteLater();
         m_probeBusy = false;
-        reloadVideos();
+        // Patch the probed rows in place (the next round must not pick them
+        // again) and publish them with the next refresh: reloading every
+        // video after each 64 probes was quadratic in the video count.
+        QHash<qint64, Probe> probed;
+        for (const Probe &p : watcher->future().result()) probed.insert(p.id, p);
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        for (LibVideo &v : m_videos) {
+            const auto it = probed.constFind(v.id);
+            if (it == probed.cend()) continue;
+            v.durationMs = it->durationMs;
+            v.width = it->width;
+            v.height = it->height;
+            v.probedAt = now;
+        }
+        requestReload(ReloadVideos);
         pokeVideoConsumers(); // next round if rows remain
     });
     watcher->setFuture(future);
@@ -1735,6 +1920,7 @@ void LibraryService::setArtistCustomArt(const QString &name,
         return;
     m_artistImages.insert(name.toLower(), bustedUrl(dest));
     emit artistImagesChanged();
+    requestHdArtistArtwork(name, false);
 }
 
 void LibraryService::setManualAlbumIdentity(const QString &artist,
@@ -2476,9 +2662,131 @@ void LibraryService::searchCustomizeIdentity(const QString &requestId,
     }));
 }
 
+QVariantMap LibraryService::hdArtworkContext(const QString &artist, const QVariantMap &deviceCover) {
+    auto context = artworkContext("artist", {{"name", artist}});
+    // This is the original cached/custom library portrait, never a styled
+    // image-provider render or placeholder. Decode/copy off-thread.
+    const QFileInfo portrait(m_artistImagesSvc->cachedPath(artist));
+    if (portrait.isAbsolute() && portrait.isFile() && !portrait.isSymLink()) {
+        context.insert("_localArtistPortrait", portrait.absoluteFilePath());
+        context.insert("_localArtistPortraitRevision", QString::number(portrait.size())
+            + ':' + QString::number(portrait.lastModified().toMSecsSinceEpoch()));
+        return context;
+    }
+    // No portrait (user decision, October 27): an artist the providers do not
+    // know gets the cover of its first album, from the library, else as read
+    // from the Zune. Discovery uses it only when the providers have nothing.
+    auto cover = firstAlbumCover(artist);
+    QString from = QStringLiteral("library");
+    if (cover.isEmpty() && !deviceCover.value("path").toString().isEmpty()) {
+        cover = deviceCover; from = QStringLiteral("zune");
+    }
+    if (!cover.isEmpty()) {
+        context.insert("_albumCover", cover.value("path"));
+        context.insert("_albumCoverRevision", cover.value("revision"));
+        context.insert("_albumCoverAlbum", cover.value("album"));
+        context.insert("_albumCoverFrom", from);
+    }
+    return context;
+}
+
+QVariantMap LibraryService::firstAlbumCover(const QString &artist) const {
+    struct Album { int year; QString artist, title; };
+    QList<Album> albums;
+    for (const auto &[owner, title] : m_albumsByOwner.value(artist.trimmed().toCaseFolded())) {
+        const int year = m_albumMatchingEvidence.value(owner.toLower() + QLatin1Char('\n') + title.toLower())
+            .value("_libraryYear").toInt();
+        albums.append({year, owner, title});
+    }
+    // Earliest year first; albums without one after those with one.
+    std::sort(albums.begin(), albums.end(), [](const Album &a, const Album &b) {
+        const int x = a.year > 0 ? a.year : INT_MAX, y = b.year > 0 ? b.year : INT_MAX;
+        if (x != y) return x < y;
+        return a.title.compare(b.title, Qt::CaseInsensitive) < 0;
+    });
+    for (const auto &album : std::as_const(albums)) {
+        const QFileInfo cover(m_art->cachedArtPath(album.artist, album.title));
+        if (cover.isAbsolute() && cover.isFile() && !cover.isSymLink())
+            return {{"path", cover.absoluteFilePath()}, {"album", album.title},
+                    {"revision", QString::number(cover.size()) + ':'
+                        + QString::number(cover.lastModified().toMSecsSinceEpoch())}};
+    }
+    return {};
+}
+
+bool LibraryService::hdArtistNeedsDeviceCover(const QString &artist) const {
+    // An artist with any saved set is looked up from it, without a read.
+    if (!m_hdArtworkDiscovery || !m_hdArtworkDiscovery->lastSaved(artist).isEmpty()) return false;
+    const QFileInfo portrait(m_artistImagesSvc->cachedPath(artist));
+    if (portrait.isAbsolute() && portrait.isFile() && !portrait.isSymLink()) return false;
+    return firstAlbumCover(artist).isEmpty();
+}
+
 QVariantMap LibraryService::hdArtistArtwork(const QString &artist) const {
-    return m_db->collectionCustomization(QStringLiteral("artist"), ArtistImageService::cacheKey(artist))
-        .value(QStringLiteral("identity")).toMap().value(QStringLiteral("_hdArtistArt")).toMap();
+    // Placeholders get no HD artwork, saved or automatic (see the helper).
+    if (HdArtistArtStore::isPlaceholderArtist(artist)) return {};
+    const auto identity = m_db->collectionCustomization("artist", ArtistImageService::cacheKey(artist))
+        .value("identity").toMap();
+    const auto manual = identity.value("_hdArtistArt").toMap();
+    if (!manual.isEmpty()) return manual;
+    if (identity.value("_hdArtistArtDisabled").toBool()
+        || !QSettings().value("hdArtistArtAutomatic", true).toBool()) return {};
+    return m_hdArtworkDiscovery->cached(artist);
+}
+
+bool LibraryService::hdArtistArtworkEnabled(const QString &artist) const {
+    if (HdArtistArtStore::isPlaceholderArtist(artist)) return false;
+    const auto identity = m_db->collectionCustomization("artist", ArtistImageService::cacheKey(artist))
+        .value("identity").toMap();
+    return !identity.value("_hdArtistArt").toMap().isEmpty()
+        || (!identity.value("_hdArtistArtDisabled").toBool()
+            && QSettings().value("hdArtistArtAutomatic", true).toBool());
+}
+
+void LibraryService::requestHdArtistArtwork(const QString &artist, bool prioritize,
+                                            const QVariantMap &deviceCover) {
+    if (!m_hdArtworkDiscovery || artist.trimmed().isEmpty()) return;
+    if (HdArtistArtStore::isPlaceholderArtist(artist)) {
+        emit hdArtistArtworkReady(artist, {}, "disabled"); return;
+    }
+    const auto identity = m_db->collectionCustomization("artist", ArtistImageService::cacheKey(artist))
+        .value("identity").toMap();
+    const auto manual = identity.value("_hdArtistArt").toMap();
+    if (!manual.isEmpty()) {
+        emit hdArtistArtworkReady(artist, manual, "ready"); return;
+    }
+    if (identity.value("_hdArtistArtDisabled").toBool()
+        || !QSettings().value("hdArtistArtAutomatic", true).toBool()) {
+        if (!m_hdArtworkPreviewExplicit || m_hdArtworkPreviewArtist.compare(artist.trimmed(), Qt::CaseInsensitive) != 0)
+            m_hdArtworkDiscovery->invalidate(artist);
+        emit hdArtistArtworkReady(artist, {}, "disabled"); return;
+    }
+    m_hdArtworkDiscovery->request(artist, hdArtworkContext(artist, deviceCover), prioritize);
+}
+
+void LibraryService::requestHdArtistArtworkPreview(const QString &requestId, const QString &artist,
+                                                  bool explicitSearch) {
+    // A sheet owns one correlated request. Empty tokens retire the preview
+    // subscription, without cancelling work admitted by a sync or gallery.
+    m_hdArtworkPreviewRequestId = requestId;
+    m_hdArtworkPreviewArtist = artist.trimmed();
+    m_hdArtworkPreviewExplicit = explicitSearch;
+    if (requestId.isEmpty() || m_hdArtworkPreviewArtist.isEmpty() || !m_hdArtworkDiscovery) return;
+    if (HdArtistArtStore::isPlaceholderArtist(artist)) {
+        emit hdArtistArtworkPreviewReady(requestId, m_hdArtworkPreviewArtist, {}, QStringLiteral("placeholder"));
+        return;
+    }
+    const auto identity = m_db->collectionCustomization("artist", ArtistImageService::cacheKey(artist))
+        .value("identity").toMap();
+    if (!explicitSearch && (identity.value("_hdArtistArtDisabled").toBool()
+        || !QSettings().value("hdArtistArtAutomatic", true).toBool())) {
+        emit hdArtistArtworkPreviewReady(requestId, m_hdArtworkPreviewArtist,
+            m_hdArtworkDiscovery->cached(artist), QStringLiteral("disabled"));
+        return;
+    }
+    emit hdArtistArtworkPreviewReady(requestId, m_hdArtworkPreviewArtist,
+        m_hdArtworkDiscovery->cached(artist), QStringLiteral("discovering"));
+    m_hdArtworkDiscovery->request(artist, hdArtworkContext(artist), true, explicitSearch);
 }
 
 QVariantMap LibraryService::customizeContext(const QString &kind,
@@ -2542,7 +2850,20 @@ QVariantMap LibraryService::customizeContext(const QString &kind,
         const auto saved = m_db->collectionCustomization(kind, key);
         const auto identity = saved.value(QStringLiteral("identity")).toMap();
         out.insert(QStringLiteral("musicIdentity"), identity);
-        if (kind == QLatin1String("artist")) out.insert(QStringLiteral("hdArtistArt"), identity.value("_hdArtistArt"));
+        if (kind == QLatin1String("artist")) {
+            const auto artist = out.value(QStringLiteral("name")).toString();
+            if (HdArtistArtStore::isPlaceholderArtist(artist)) {
+                out.insert(QStringLiteral("hdArtistArtAvailable"), false);
+                out.insert(QStringLiteral("hdArtistArtDiscoveryStatus"), QStringLiteral("placeholder"));
+            } else {
+                out.insert(QStringLiteral("hdArtistArt"), identity.value("_hdArtistArt"));
+                out.insert(QStringLiteral("hdArtistArtAutomatic"), m_hdArtworkDiscovery->cached(artist));
+                out.insert(QStringLiteral("hdArtistArtDiscoveryStatus"),
+                    identity.value("_hdArtistArtDisabled").toBool()
+                        || !QSettings().value("hdArtistArtAutomatic", true).toBool()
+                    ? QStringLiteral("disabled") : m_hdArtworkDiscovery->status(artist));
+            }
+        }
         out.insert(QStringLiteral("artworkMatch"), identity.value("_artworkMatch"));
         out.insert(QStringLiteral("artworkDiscovery"), kind == QLatin1String("album")
             ? m_albumArtworkStatus.value(artKey(context.value("artist").toString(), context.value("album").toString()))
@@ -2721,12 +3042,18 @@ void LibraryService::applyCustomization(const QString &requestId, const QString 
     const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
     m_customizationBusy = true;
     if (music) m_onlineAlbumArt->setPaused(true);
+    // A first manual HD edit replaces the automatic set: keep its catalog and
+    // picture IDs, which the HD may already know.
+    QVariantMap automaticHd;
     if (kind == QLatin1String("artist")) {
+        automaticHd = m_hdArtworkDiscovery->lastSaved(context.value("name").toString());
         m_artistImagesSvc->setCustomizationPaused(true);
+        m_hdArtworkDiscovery->setPaused(true);
+        m_hdArtworkDiscovery->invalidate(context.value("name").toString());
     }
     auto *watcher = new QFutureWatcher<CustomizeCommit>(this);
     connect(watcher, &QFutureWatcher<CustomizeCommit>::finished, this,
-            [this, watcher, requestId, music, collection, kind] {
+            [this, watcher, requestId, music, collection, kind, context] {
         const auto result = watcher->result();
         watcher->deleteLater();
         if (result.success) {
@@ -2777,7 +3104,12 @@ void LibraryService::applyCustomization(const QString &requestId, const QString 
                 pokeVideoConsumers();
             }
         }
-        if (kind == QLatin1String("artist")) m_artistImagesSvc->setCustomizationPaused(false);
+        if (kind == QLatin1String("artist")) {
+            m_artistImagesSvc->setCustomizationPaused(false);
+            m_hdArtworkDiscovery->setPaused(false);
+            for (const auto &name : result.artists) requestHdArtistArtwork(name);
+            if (!result.success) requestHdArtistArtwork(context.value("name").toString());
+        }
         if (music) {
             m_onlineAlbumArt->setPaused(false);
             m_artworkDiscovery->start();
@@ -2785,7 +3117,7 @@ void LibraryService::applyCustomization(const QString &requestId, const QString 
         m_customizationBusy = false;
         emit customizationFinished(requestId, result.success, result.error);
     });
-    watcher->setFuture(QtConcurrent::run([kind, context, draft, music, collection, ids, dbPath, cache] {
+    watcher->setFuture(QtConcurrent::run([kind, context, draft, music, collection, ids, dbPath, cache, automaticHd] {
         CustomizeCommit out;
         const QString mode = draft.value(QStringLiteral("identityMode"), QStringLiteral("keep")).toString();
         QVariantMap fields = draft.value(QStringLiteral("fields")).toMap();
@@ -2879,7 +3211,8 @@ void LibraryService::applyCustomization(const QString &requestId, const QString 
             previousHd = reader.collectionCustomization("artist", ArtistImageService::cacheKey(context.value("name").toString()))
                 .value("identity").toMap().value("_hdArtistArt").toMap();
             preparedHd = HdArtistArtStore::prepare(QFileInfo(dbPath).absolutePath() + "/hd-artist-art",
-                                                   draft.value("hdArtistArt").toMap(), previousHd, &out.error);
+                                                   draft.value("hdArtistArt").toMap(), previousHd, &out.error,
+                                                   automaticHd);
             if (!out.error.isEmpty()) return out;
         }
         LibraryDb db;
@@ -3010,6 +3343,9 @@ void LibraryService::applyCustomization(const QString &requestId, const QString 
                         db.rollback(); out.error = QStringLiteral("HD artist artwork changed. Reopen Customize before saving."); return out;
                     }
                     const auto hd = hdChanged ? preparedHd : savedHd;
+                    if (hdChanged) musicIdentity.insert("_hdArtistArtDisabled", hd.isEmpty());
+                    else if (saved.value("identity").toMap().contains("_hdArtistArtDisabled"))
+                        musicIdentity.insert("_hdArtistArtDisabled", saved.value("identity").toMap().value("_hdArtistArtDisabled"));
                     if (hd.isEmpty()) musicIdentity.remove("_hdArtistArt");
                     else musicIdentity.insert("_hdArtistArt", hd);
                 }

@@ -28,6 +28,10 @@ public:
     bool start(const QString &directory, Limits limits);
     void stop();
     bool isAvailable() const;
+    // While capturing: the descriptor fd 2 pointed at before the capture
+    // began (close-on-exec, owned by the log, valid until stop()). -1 when
+    // not capturing, when fd 2 is itself the original.
+    int originalStderr() const;
     QString directory() const;
     QString error() const;
     void setRedactionContext(RedactionContext context);

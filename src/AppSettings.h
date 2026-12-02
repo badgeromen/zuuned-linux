@@ -25,6 +25,8 @@ class AppSettings : public QObject {
 
     ZUNE_SETTING(bool, onboardingComplete, setOnboardingComplete,
                  "onboardingComplete", false, toBool)
+    ZUNE_SETTING(bool, hdArtistArtAutomatic, setHdArtistArtAutomatic,
+                 "hdArtistArtAutomatic", true, toBool)
     ZUNE_SETTING(bool, podcastAutoCleanup, setPodcastAutoCleanup,
                  "podcastAutoCleanup", false, toBool)
     ZUNE_SETTING(bool, podcastAutoQueue, setPodcastAutoQueue,

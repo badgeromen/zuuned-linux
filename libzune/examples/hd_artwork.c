@@ -33,6 +33,16 @@ static int hd_example_ready(struct ZuneDevice *device, void *opaque) {
     return e->artist_status == ZUNE_HD_ART_OK ? 0 : e->artist.transport_uncertain ? -2 : -1;
 }
 
+static void hd_example_progress(const ZuneHDArtResult *r, void *opaque) {
+    const HdExample *e = opaque;
+    size_t received = 0;
+    for (size_t i = 0; i < r->asset_count; ++i) received += r->assets[i].acknowledged != 0;
+    printf("%s: ready=%d images=%zu/%zu requests=%u closed=%d status=%d\n",
+        e->config.artist_name, r->ready_called, received, r->asset_count,
+        r->http_requests, r->network_closed, r->status);
+    fflush(stdout);
+}
+
 int main(int argc, char **argv) {
     if (argc < 7 || (strcmp(argv[1], "--validate") && strcmp(argv[1], "--serve")) ||
         (argc-7)%2 || (argc-7)/2 > ZUNE_HD_ART_GALLERY_MAX) {
@@ -70,7 +80,7 @@ int main(int argc, char **argv) {
     struct ZuneDevice *device = zune_breach();
     if (!device) goto done;
     ZuneHDArtResult result;
-    zune_hd_art_serve(device, &e.config, hd_example_ready, &e, NULL, NULL, &result);
+    zune_hd_art_serve(device, &e.config, hd_example_ready, &e, hd_example_progress, &e, &result);
     printf("status=%d closed=%d safe_to_continue=%d biography_requests=%u biography_ACKs=%u\n",
         result.status, result.network_closed, result.safe_to_continue,
         result.biography_requests, result.biography_acknowledged);

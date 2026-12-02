@@ -38,8 +38,9 @@ Item {
     readonly property int syncTotalCount: SyncEngine.totalCount
     readonly property string syncCurrentName: SyncEngine.currentName
     readonly property real syncProgress: SyncEngine.overallProgress
-    // Repeater.count is reactive; the model's rowCount() is not
-    readonly property int queueCount: queueRepeater.count
+    readonly property bool syncingArtwork: !!SyncEngine.artworkProgress.stage
+    // Every queued entry (collapsed groups included), not the listed rows
+    readonly property int queueCount: SyncEngine.queue.count
     readonly property bool awaitingDisconnect: DeviceService.awaitingDisconnect
 
     // ── Wired from Main.qml (loading pipeline) ──
@@ -72,28 +73,21 @@ Item {
     }
 
     // ── Queue grouping (collapsible seasons/albums) ──
-    // key → {kind, title, subtitle, count, doneCount, failedCount,
-    // firstEntryId, ...}; rebuilt on membership AND status changes so
-    // headers show live x/n progress.
-    property var queueGroups: ({})
+    // The display model lists only the rows the queue view draws (group
+    // headers, expanded/in-flight entries) and gives each its group's live
+    // summary ({kind, title, subtitle, count, doneCount, failedCount,
+    // firstEntryId, ...}) as `queueGroup`, so headers show x/n progress.
     property var expandedQueueGroups: ({})
-    function rebuildQueueGroups() {
-        const m = {}
-        for (const g of SyncEngine.queue.groupSummary())
-            m[g.key] = g
-        queueGroups = m
-    }
     function toggleQueueGroup(key) {
         const m = Object.assign({}, expandedQueueGroups)
         m[key] = m[key] !== true
         expandedQueueGroups = m
     }
-    Connections {
-        target: SyncEngine.queue
-        function onCountChanged() { root.rebuildQueueGroups() }
-        function onEstimateChanged() { root.rebuildQueueGroups() }
+    QueueDisplayModel {
+        id: queueRows
+        source: SyncEngine.queue
+        expandedGroups: root.expandedQueueGroups
     }
-    Component.onCompleted: rebuildQueueGroups()
 
     // ═══════════ Reusable pieces ═══════════
 
@@ -112,15 +106,109 @@ Item {
         color: Theme.cardHover
 
         Rectangle {
+            id: syncBarFill
             height: parent.height
             radius: 3
             width: parent.width * Math.max(0, Math.min(1, parent.fraction))
+            SequentialAnimation on opacity {
+                running: root.isSyncing && root.syncingArtwork
+                loops: Animation.Infinite
+                onRunningChanged: if (!running) syncBarFill.opacity = 1
+                NumberAnimation { to: Theme.disabledOpacity; duration: Theme.motionDramatic }
+                NumberAnimation { to: 1; duration: Theme.motionDramatic }
+            }
+            opacity: 1
             gradient: Gradient {
                 orientation: Gradient.Horizontal
                 GradientStop { position: 0.0; color: Theme.pink }
                 GradientStop { position: 1.0; color: Theme.activePink }
             }
             Behavior on width { NumberAnimation { duration: Theme.motionFast } }
+        }
+    }
+
+    // An unresolved transfer may belong to this session or an earlier
+    // one. Confirmed cleanup never creates this recovery notice. Shown
+    // above every tab (the queue list carries its own copy).
+    component TransferReviewNotice: Rectangle {
+        visible: SyncEngine.interruptedSend !== ""
+        Layout.fillWidth: true
+        Layout.leftMargin: Theme.spaceLg
+        Layout.rightMargin: Theme.spaceLg
+        Layout.topMargin: Theme.spaceMd
+        implicitHeight: orphanCol.implicitHeight + Theme.spaceLg * 2
+        radius: Theme.radiusMd
+        color: Qt.rgba(0.95, 0.30, 0.30, 0.08)
+        border.width: 1
+        border.color: Qt.alpha(Theme.error, 0.5)
+
+        ColumnLayout {
+            id: orphanCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: Theme.spaceLg
+            spacing: Theme.spaceSm
+
+            Text {
+                text: "a transfer needs review"
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                color: Theme.error
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Text {
+                text: "'" + SyncEngine.interruptedSend
+                      + "' could not be confirmed complete or removed."
+                      + " Review it in the device library before playback."
+                font.pixelSize: 11
+                font.weight: Font.Light
+                color: Theme.textSecondary
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceMd
+
+                Text {
+                    text: "dismiss"
+                    font.pixelSize: 11
+                    color: orphanDismiss.containsMouse
+                           ? Theme.textPrimary : Theme.textDim
+                    MouseArea {
+                        id: orphanDismiss
+                        anchors.fill: parent
+                        anchors.margins: -5
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: SyncEngine.dismissInterruptedSend()
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                // primary action rightmost (house rule)
+                Text {
+                    text: "delete it from the zune"
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    color: orphanPurge.containsMouse
+                           ? Theme.textPrimary : Theme.error
+                    MouseArea {
+                        id: orphanPurge
+                        anchors.fill: parent
+                        anchors.margins: -5
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            const n = SyncEngine.purgeInterruptedSend()
+                            toastHost.show(n > 0
+                                ? "deleting " + n + " item(s) — eject to re-index"
+                                : (SyncEngine.interruptedRecoveryStatus || "recovery remains pending — review the device library"))
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -541,6 +629,7 @@ Item {
             // that it's THEIR file, not a hang.
             Text {
                 readonly property string phase: SyncEngine.syncPhase
+                visible: !root.syncingArtwork
                 text: (phase !== "" ? phase : "syncing")
                       + " " + root.syncCurrentIndex + "/" + root.syncTotalCount
                       + (SyncEngine.currentName !== ""
@@ -551,6 +640,10 @@ Item {
                        ? Theme.orange : Theme.textSecondary
                 elide: Text.ElideRight
                 Layout.fillWidth: true
+            }
+            ArtworkSyncStatus {
+                Layout.fillWidth: true
+                status: SyncEngine.artworkProgress
             }
             SyncBar { fraction: root.syncProgress }
             // A transcode moves the bar slowly; say so, so nobody
@@ -682,8 +775,9 @@ Item {
             }
         }
 
-        // ── Tab Content (scrolls) ──
+        // ── Tab Content (scrolls): device and stats tabs ──
         Flickable {
+            visible: root.selectedPanelTab !== "queue"
             ScrollBar.vertical: ZuneScrollBar {}
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -697,89 +791,7 @@ Item {
                 height: Math.max(implicitHeight, parent.parent.height)
                 spacing: 0
 
-                // An unresolved transfer may belong to this session or an earlier
-                // one. Confirmed cleanup never creates this recovery notice.
-                Rectangle {
-                    visible: SyncEngine.interruptedSend !== ""
-                    Layout.fillWidth: true
-                    Layout.leftMargin: Theme.spaceLg
-                    Layout.rightMargin: Theme.spaceLg
-                    Layout.topMargin: Theme.spaceMd
-                    implicitHeight: orphanCol.implicitHeight + Theme.spaceLg * 2
-                    radius: Theme.radiusMd
-                    color: Qt.rgba(0.95, 0.30, 0.30, 0.08)
-                    border.width: 1
-                    border.color: Qt.alpha(Theme.error, 0.5)
-
-                    ColumnLayout {
-                        id: orphanCol
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: Theme.spaceLg
-                        spacing: Theme.spaceSm
-
-                        Text {
-                            text: "a transfer needs review"
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                            color: Theme.error
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        Text {
-                            text: "'" + SyncEngine.interruptedSend
-                                  + "' could not be confirmed complete or removed."
-                                  + " Review it in the device library before playback."
-                            font.pixelSize: 11
-                            font.weight: Font.Light
-                            color: Theme.textSecondary
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceMd
-
-                            Text {
-                                text: "dismiss"
-                                font.pixelSize: 11
-                                color: orphanDismiss.containsMouse
-                                       ? Theme.textPrimary : Theme.textDim
-                                MouseArea {
-                                    id: orphanDismiss
-                                    anchors.fill: parent
-                                    anchors.margins: -5
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: SyncEngine.dismissInterruptedSend()
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
-                            // primary action rightmost (house rule)
-                            Text {
-                                text: "delete it from the zune"
-                                font.pixelSize: 11
-                                font.weight: Font.DemiBold
-                                color: orphanPurge.containsMouse
-                                       ? Theme.textPrimary : Theme.error
-                                MouseArea {
-                                    id: orphanPurge
-                                    anchors.fill: parent
-                                    anchors.margins: -5
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        const n = SyncEngine.purgeInterruptedSend()
-                                        toastHost.show(n > 0
-                                            ? "deleting " + n + " item(s) — eject to re-index"
-                                            : (SyncEngine.interruptedRecoveryStatus || "recovery remains pending — review the device library"))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                TransferReviewNotice {}
 
                 // ── device tab: browse menu, vertically centered ──
                 ColumnLayout {
@@ -980,14 +992,42 @@ Item {
                         }
                     }
                 }
+            }
+        }
 
-                // ── queue tab ──
+        // ── queue tab ──
+        // A ListView, not a Repeater in the tab Flickable: a 5000-song queue
+        // must not build 5000 rows. queueRows lists only what is drawn
+        // (headers, expanded and in-flight entries); the notes above the
+        // rows scroll with them as the list header.
+        // The side insets are list margins: ListView resets a delegate's x.
+        ListView {
+            id: queueList
+            objectName: "queueList"
+            visible: root.selectedPanelTab === "queue"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            leftMargin: Theme.spaceLg
+            rightMargin: Theme.spaceLg
+            flickableDirection: Flickable.VerticalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ZuneScrollBar {}
+            model: queueRows
+
+            header: ColumnLayout {
+                width: ListView.view ? ListView.view.width - Theme.spaceLg * 2 : 0
+                spacing: 0
+
+                TransferReviewNotice {
+                    Layout.leftMargin: 0
+                    Layout.rightMargin: 0
+                }
+
                 ColumnLayout {
-                    visible: root.selectedPanelTab === "queue"
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.spaceLg
-                    Layout.rightMargin: Theme.spaceLg
                     Layout.topMargin: Theme.spaceSm
+                    Layout.bottomMargin: Theme.spaceSm
                     spacing: Theme.spaceSm
 
                     // B3: queue built against a different Zune — dedup
@@ -1018,10 +1058,17 @@ Item {
                     }
 
                     // D1: the previous run's outcome, visible once the
-                    // queue has swept itself clean.
+                    // queue has swept itself clean, and only for the Zune
+                    // it ran on (records before October 24 carry no serial).
+                    // A run that stopped sending early (the Zune full,
+                    // refusals in a row) leaves songs queued: say why.
                     Text {
-                        visible: root.queueCount === 0 && !root.isSyncing
+                        objectName: "queueLastSync"
+                        visible: (root.queueCount === 0 || !!SyncEngine.lastSync.stoppedEarly)
+                                 && !root.isSyncing
                                  && (SyncEngine.lastSync.when ?? 0) > 0
+                                 && (!SyncEngine.lastSync.serial
+                                     || SyncEngine.lastSync.serial === DeviceService.deviceSerial)
                         Layout.fillWidth: true
                         text: {
                             const s = SyncEngine.lastSync
@@ -1030,14 +1077,20 @@ Item {
                             if (s.tracks > 0) parts.push(s.tracks + " tracks")
                             if (s.videos > 0) parts.push(s.videos + " videos")
                             if (s.photos > 0) parts.push(s.photos + " photos")
+                            if (s.albumsRebuilt > 0)
+                                parts.push(s.albumsRebuilt + (s.albumsRebuilt === 1 ? " album" : " albums")
+                                           + " rebuilt for " + s.songsGivenAlbums + " songs already on the zune")
                             let line = "last sync: "
                                 + (parts.length ? parts.join(", ") : "nothing new")
                             if (s.podcastsRemoved > 0) line += " · " + s.podcastsRemoved + " played podcasts removed"
                             if (s.podcastCleanupWarning) line += " · " + s.podcastCleanupWarning
-                            if (s.hdArtworkDelivered) line += " · " + s.hdArtworkDelivered + " HD artist sets received"
+                            if (s.hdArtworkDelivered) line += " · " + s.hdArtworkDelivered + (s.hdArtworkDelivered === 1 ? " HD artist set received" : " HD artist sets received")
                             if (s.hdArtworkWarning) line += " · " + s.hdArtworkWarning
+                            if (s.stoppedEarly) line += " · sending stopped: " + s.stoppedEarly
                             if (s.skipped > 0) line += " · " + s.skipped + " skipped"
-                            if (s.failed > 0) line += " · " + s.failed + " FAILED"
+                            if (s.failed > 0)
+                                line += s.stoppedEarly ? " · " + s.failed + " left in the queue"
+                                                       : " · " + s.failed + " FAILED"
                             const mins = Math.floor(
                                 (Date.now() / 1000 - s.when) / 60)
                             line += mins < 1 ? " · just now"
@@ -1048,7 +1101,7 @@ Item {
                         }
                         font.pixelSize: 10
                         font.weight: Font.Light
-                        color: (SyncEngine.lastSync.failed ?? 0) > 0
+                        color: (SyncEngine.lastSync.failed ?? 0) > 0 || !!SyncEngine.lastSync.stoppedEarly
                                ? Theme.warning : Theme.textDim
                         wrapMode: Text.WordWrap
                     }
@@ -1086,7 +1139,8 @@ Item {
                     }
 
                     Text {
-                        visible: queueRepeater.count === 0
+                        objectName: "queueEmptyNote"
+                        visible: root.queueCount === 0
                         text: "no items queued"
                         font.pixelSize: 11
                         font.weight: Font.Light
@@ -1095,36 +1149,104 @@ Item {
                         Layout.bottomMargin: Theme.spaceXxs
                     }
 
-                    // (Capacity readout lives with the sync button below —
-                    // the pinned bar above "sync now".)
-
-                    // Queue rows — art · title/artist · status · remove.
-                    // Repeater (not ListView): the outer Flickable owns
-                    // scrolling, mac's ScrollView anatomy.
-                    ColumnLayout {
+                    // A stopped sync can leave songs without albums; the
+                    // next sync rebuilds them (and may run just for that).
+                    Text {
+                        visible: DeviceService.connected && DeviceService.albumRepairHint > 0 && !root.isSyncing
                         Layout.fillWidth: true
-                        spacing: 0
+                        wrapMode: Text.WordWrap
+                        text: DeviceService.albumRepairHint
+                              + (DeviceService.albumRepairHint === 1 ? " song" : " songs")
+                              + " on the zune " + (DeviceService.albumRepairHint === 1 ? "has" : "have")
+                              + " no album · sync rebuilds them"
+                        font.pixelSize: 11
+                        font.weight: Font.Light
+                        color: Theme.orange
+                        Layout.bottomMargin: Theme.spaceXxs
+                    }
 
-                        Repeater {
-                            id: queueRepeater
-                            model: SyncEngine.queue
-
-                            QueueEntryView {
-                                groupInfo: root.queueGroups[groupKey] || null
-                                expanded: root.expandedQueueGroups[groupKey] === true
-                                syncLocked: root.isSyncing
-                                onToggleRequested: key => root.toggleQueueGroup(key)
-                                onRemoveGroupRequested: key => {
-                                    if (!root.isSyncing) SyncEngine.removeGroup(key)
-                                }
-                                onRemoveEntryRequested: id => {
-                                    if (!root.isSyncing) SyncEngine.removeEntry(id)
-                                }
+                    // Zune HD artists Zuuned has pictures for that the HD
+                    // lacks, or holds older ones of: the review lists them
+                    // (it only reads the Zune). Artists that may already have
+                    // their pictures are listed there too, but not counted.
+                    RowLayout {
+                        visible: DeviceService.connected && !root.isSyncing
+                                 && SyncEngine.hdRepairMissing + SyncEngine.hdRepairOutdated > 0
+                        Layout.fillWidth: true
+                        Layout.bottomMargin: Theme.spaceXxs
+                        spacing: Theme.spaceXs
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: {
+                                const missing = SyncEngine.hdRepairMissing, older = SyncEngine.hdRepairOutdated
+                                const missingText = missing + (missing === 1 ? " artist" : " artists") + " on the zune "
+                                                    + (missing === 1 ? "is" : "are") + " missing pictures"
+                                if (!older) return missingText
+                                if (!missing) return older + (older === 1 ? " artist" : " artists") + " on the zune "
+                                                     + (older === 1 ? "has" : "have") + " older pictures"
+                                return missingText + " · " + older + (older === 1 ? " has" : " have") + " older ones"
+                            }
+                            font.pixelSize: 11
+                            font.weight: Font.Light
+                            color: Theme.orange
+                        }
+                        Text {
+                            text: "review"
+                            font.pixelSize: 11
+                            color: Theme.pink
+                            MouseArea {
+                                anchors.fill: parent
+                                anchors.margins: -6
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: SyncEngine.reviewHdArtistRepairs()
                             }
                         }
                     }
+                    Text {
+                        visible: DeviceService.connected && SyncEngine.hdPicturesWaiting > 0
+                                 && SyncEngine.hdRepairWaiting === 0 && !root.isSyncing
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: SyncEngine.hdPicturesWaiting
+                              + (SyncEngine.hdPicturesWaiting === 1 ? " artist waits" : " artists wait")
+                              + " for pictures · sync finishes them"
+                        font.pixelSize: 11
+                        font.weight: Font.Light
+                        color: Theme.textSecondary
+                        Layout.bottomMargin: Theme.spaceXxs
+                    }
+                    Text {
+                        visible: DeviceService.connected && SyncEngine.hdRepairWaiting > 0 && !root.isSyncing
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: SyncEngine.hdRepairWaiting
+                              + (SyncEngine.hdRepairWaiting === 1 ? " artist gets" : " artists get")
+                              + " pictures · sync runs the repair"
+                        font.pixelSize: 11
+                        font.weight: Font.Light
+                        color: Theme.textSecondary
+                        Layout.bottomMargin: Theme.spaceXxs
+                    }
 
-                    Item { Layout.fillHeight: true }
+                    // (Capacity readout lives with the sync button below —
+                    // the pinned bar above "sync now".)
+                }
+            }
+
+            // Queue rows — art · title/artist · status · remove.
+            delegate: QueueEntryView {
+                required property var queueGroup
+                width: ListView.view.width - Theme.spaceLg * 2
+                groupInfo: queueGroup
+                expanded: root.expandedQueueGroups[groupKey] === true
+                syncLocked: root.isSyncing
+                onToggleRequested: key => root.toggleQueueGroup(key)
+                onRemoveGroupRequested: key => {
+                    if (!root.isSyncing) SyncEngine.removeGroup(key)
+                }
+                onRemoveEntryRequested: id => {
+                    if (!root.isSyncing) SyncEngine.removeEntry(id)
                 }
             }
         }
@@ -1214,7 +1336,10 @@ Item {
                 AccentButton {
                     Layout.alignment: Qt.AlignRight
                     title: "sync now"
-                    disabled: (root.queueCount === 0 && !AppSettings.podcastAutoCleanup) || !DeviceService.connected || root.isSyncing
+                    disabled: (root.queueCount === 0 && !AppSettings.podcastAutoCleanup
+                               && DeviceService.albumRepairHint === 0 && SyncEngine.hdRepairWaiting === 0
+                               && SyncEngine.hdPicturesWaiting === 0)
+                              || !DeviceService.connected || root.isSyncing
                     onClicked: SyncEngine.startSync()
                 }
 
@@ -1226,7 +1351,8 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         Text {
-                            text: root.syncTotalCount > 0
+                            text: root.syncingArtwork ? "syncing artist artwork"
+                                  : root.syncTotalCount > 0
                                   ? "syncing " + root.syncCurrentIndex + "/" + root.syncTotalCount + ": " + root.syncCurrentName
                                   : root.syncCurrentName
                             font.pixelSize: 11

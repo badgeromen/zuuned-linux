@@ -19,12 +19,12 @@ Item {
             : LibraryService.collectionArt("mixtape", String(TrayState.playlistId))
     }
     readonly property var collectionArtUrls: {
-        void LibraryService.artPaths
+        void LibraryService.artRevision
         const urls = []
         const seen = ({})
         for (const track of TrayState.tracks) {
             const key = LibraryService.artKey(MusicIdentity.owner(track), track.album || "")
-            const url = LibraryService.artPaths[key] || ""
+            const url = LibraryService.artUrlForKey(key)
             if (url && !seen[url]) {
                 seen[url] = true
                 urls.push(url)

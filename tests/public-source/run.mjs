@@ -20,6 +20,7 @@ try {
     write('libzune/src/plain.c','int example(void) { return 0; }\n');
     write('AGENTS.md','Public-safe guide\n'); fs.symlinkSync('AGENTS.md',path.join(source,'CLAUDE.md'));
     write('build-artifact.bin',Buffer.from('excluded artifact'));
+    write('libzune/docs/HD_ARTWORK_HANDOFF_2026-10-22.md','private session notes\n'); write('docs/PUBLIC_GUIDE.md','public\n');
     for(const dir of [source,path.join(source,'libzune')]) execFileSync('git',['init','-q',dir]);
     const run=(name,...flags)=>spawnSync(process.execPath,[path.join(source,'tools/export-public-source.mjs'),path.join(root,name),...flags],{encoding:'utf8'});
     let r=run('clean');check(r.status===0,'clean snapshot exports successfully');
@@ -27,6 +28,8 @@ try {
     check(!fs.existsSync(path.join(clean,'.git'))&&!fs.existsSync(path.join(clean,'.gitmodules')),'private history and submodule URL omitted');
     check(!fs.existsSync(path.join(clean,'libzune/src/mtpz_keys.h'))&&!fs.existsSync(path.join(clean,'build-artifact.bin')),'private header and binary artifacts omitted');
     check(fs.existsSync(path.join(clean,'libzune/src/plain.c')),'libzune source included as ordinary files');
+    check(!fs.existsSync(path.join(clean,'libzune/docs/HD_ARTWORK_HANDOFF_2026-10-22.md'))&&fs.existsSync(path.join(clean,'docs/PUBLIC_GUIDE.md'))
+          &&fs.readFileSync(path.join(clean,'PUBLIC_SOURCE.md'),'utf8').includes('handoff notes'),'private session handoff notes omitted and noted');
     check(fs.readFileSync(path.join(clean,'src/library/TmdbClient.cpp'),'utf8').includes('private-provider-token'),'approved provider defaults retained in public copy');
     check(fs.readFileSync(path.join(source,'src/library/TmdbClient.cpp'),'utf8').includes('private-provider-token'),'private provider default untouched');
     check(fs.lstatSync(path.join(clean,'CLAUDE.md')).isFile(),'safe internal symlink materialized');

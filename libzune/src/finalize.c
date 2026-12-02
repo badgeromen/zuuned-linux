@@ -4,6 +4,7 @@
  */
 
 #include "zune_internal.h"
+#include "hd/hd_artist_index.h"
 #include <stdio.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -12,6 +13,7 @@
 int zune_finalize(ZuneDevice *dev) {
     zune_clear_error();
     if (!dev) return ZUNE_BLOWN;
+    artist_index_drop(dev);   /* the re-index may change artists */
 
     int ret;
 
@@ -21,7 +23,9 @@ int zune_finalize(ZuneDevice *dev) {
     ret = mtp_vendor_operation(&dev->ptp, 0x9201, NULL, 0, NULL, NULL);
     ZLOG(ZUNE_CHATTER_TALK, "libzune-finalize", "0x9201 result: %d (0=ok)", ret);
 
-    /* 2. CleanDataStore (0x9108) — WMDRMPD operation. */
+    /* 2. CleanDataStore (0x9108) — WMDRMPD operation. After thousands of new
+     * objects the device may take longer than 10 s to answer: ptp.c waits up
+     * to 120 s for this operation only (PTP_REINDEX_WAIT_MS). */
     ZLOG(ZUNE_CHATTER_TALK, "libzune-finalize", "trying CleanDataStore (0x9108)...");
     ret = mtp_vendor_operation(&dev->ptp, 0x9108, NULL, 0, NULL, NULL);
     ZLOG(ZUNE_CHATTER_TALK, "libzune-finalize", "0x9108 result: %d (0=ok)", ret);
@@ -52,6 +56,7 @@ int zune_rename_item(ZuneDevice *dev, uint32_t item_id, const char *new_name) {
     if (!dev || item_id == 0 || !new_name || !new_name[0]) return ZUNE_BLOWN;
     int ret = mtp_set_object_prop_value_str(&dev->ptp, item_id,
                                             MTP_OPC_Name, new_name);
+    artist_index_drop(dev);   /* the item may be an artist */
     ZLOG(ZUNE_CHATTER_TALK, "libzune", "rename %u -> '%s': %s",
             item_id, new_name, ret == 0 ? "OK" : "FAILED");
     return ret;
@@ -71,7 +76,8 @@ int zune_rename_item(ZuneDevice *dev, uint32_t item_id, const char *new_name) {
  *                                               1=read from device
  *   [4:8]   progress_before (0-100)  uint32 LE  PERCENT, not units
  *   [8:12]  progress_after  (0-100)  uint32 LE
- *   [12:16] item_index (1-based)     uint32 LE
+ *   [12:16] item_index               uint32 LE (HD wire: zero-based;
+ *                                             Classic: legacy one-based)
  *   [16:20] total_items              uint32 LE
  *   [20:]   raw UCS-2LE name, null-terminated, zero-padded
  *
@@ -87,6 +93,13 @@ int zune_sync_notify(ZuneDevice *dev, const char *name, uint32_t op_kind,
                      uint32_t progress_before, uint32_t progress_after) {
     zune_clear_error();
     if (!dev) return ZUNE_BLOWN;
+
+    /* Keep the public API's one-based position and the working Classic
+     * behavior. HD Windows captures use 0..N-1 (albumsync DATA frames
+     * 761..2177; photosync frame157). A terminal 100/100 notification
+     * retains the last item's wire index. Do not underflow zero callers. */
+    if (dev->device_family == ZUNE_FAMILY_PAVO && item_index > 0)
+        --item_index;
 
     /* 530 bytes = the wire-observed 542-byte container minus its
      * 12-byte header (512-byte body + 18-byte zero tail). The first
@@ -136,6 +149,10 @@ int zune_sync_notify(ZuneDevice *dev, const char *name, uint32_t op_kind,
     int ret = ptp_transaction(&dev->ptp, 0x922A, NULL, 0, PTP_DP_SENDDATA,
                               payload, sizeof(payload), NULL, NULL,
                               &response, NULL, NULL);
+    if (dev->device_family == ZUNE_FAMILY_PAVO)
+        ZLOG(ZUNE_CHATTER_TALK, "sync-notify",
+             "HD wire-index=%u total=%u percent=%u->%u rc=%d response=0x%04X",
+             item_index, total_items, progress_before, progress_after, ret, response);
     if (ret != 0 || response != PTP_RC_OK)
         ZLOG(ZUNE_CHATTER_WHISPER, "libzune", "sync_notify (0x922A): resp 0x%04X (ignored)",
                 response);

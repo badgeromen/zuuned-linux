@@ -62,6 +62,8 @@ public:
     }
     void removeByItemIds(const QSet<quint32> &ids);
     void appendRow(const TrackRow &row);
+    // The rows themselves, for C++ readers (no per-row QVariantMap).
+    const QVector<TrackRow> &rows() const { return m_rows; }
 
 private:
     QVector<TrackRow> m_rows;

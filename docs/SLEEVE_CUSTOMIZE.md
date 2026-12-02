@@ -212,6 +212,16 @@ provider pins, liner notes and album covers. The shared Apply saves all changes
 atomically; switching tabs or Cancel performs no image writes. A Zune connection
 is not needed to edit or save.
 
+**October 21 discovery preview:** this same tab now shows automatically found
+photos with Now Playing, thumbnail and gallery role selection. Use discovered
+set stages all prepared roles; Find pictures retries native lookup. Automatic
+and manual manifests remain separate, preserving the manual expected revision.
+Previewing can work while automatic sync discovery is disabled without changing
+that setting. Late results never replace an edited draft. The user-confirmed
+refresh workflow for existing HD artists is removal followed by music resync;
+the menu explains this but does not delete anything. See
+[HD_NOW_PLAYING_ART.md](HD_NOW_PLAYING_ART.md) for details and current gates.
+
 The first integration includes saved HD content when syncing new music for that
 artist to a Zune HD. Existing firmware caches can retain old content; saving a
 local choice does not claim device delivery or refresh and does not delete or

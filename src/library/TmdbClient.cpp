@@ -1,5 +1,7 @@
 #include "TmdbClient.h"
 
+#include <algorithm>
+
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -25,6 +27,20 @@ constexpr const char *kBundledTmdbKey = "353d73db46a9e224de176291da7ee045";
 constexpr const char *kBundledFanartKey = "b5177dee86dfad2bc891dbe74bb253bf";
 constexpr const char *kPosterSize = "w500";   // detail sidebar at 2×
 constexpr const char *kStillSize = "w300";    // 16:9 rows at 2×
+
+TmdbEpisode episodeFromJson(const QJsonObject &e) {
+    TmdbEpisode ep;
+    ep.seasonNumber = e.value(QLatin1String("season_number")).toInt();
+    ep.episodeNumber = e.value(QLatin1String("episode_number")).toInt();
+    ep.name = e.value(QLatin1String("name")).toString();
+    ep.overview = e.value(QLatin1String("overview")).toString();
+    ep.airDate = e.value(QLatin1String("air_date")).toString();
+    ep.tmdbId = e.value(QLatin1String("id")).toInt();
+    ep.stillPath = e.value(QLatin1String("still_path")).toString();
+    ep.rating = e.value(QLatin1String("vote_average")).toDouble();
+    ep.runtime = e.value(QLatin1String("runtime")).toInt();
+    return ep;
+}
 
 QString extractYear(const QString &date) {
     return date.size() >= 4 ? date.left(4) : QString();
@@ -102,6 +118,8 @@ QString TmdbClient::apiKey() const {
 QByteArray TmdbClient::fetch(const QString &url, bool *ok, bool throttled,
                              const QByteArray &apiKeyHeader) {
     if (ok) *ok = false;
+    if (m_stop && m_stop->load())
+        return {};
 
     if (throttled) {
         if (m_lastRequest.isValid()) {
@@ -111,6 +129,8 @@ QByteArray TmdbClient::fetch(const QString &url, bool *ok, bool throttled,
         }
         m_lastRequest.start();
     }
+    if (m_stop && m_stop->load())
+        return {};
 
     QNetworkRequest req{QUrl(url)};
     if (!apiKeyHeader.isEmpty())
@@ -229,18 +249,74 @@ QVector<TmdbEpisode> TmdbClient::seasonEpisodes(int showId, int season, bool *ok
         return out;
     for (const auto &ev :
          QJsonDocument::fromJson(data).object().value(QLatin1String("episodes")).toArray()) {
-        const QJsonObject e = ev.toObject();
-        TmdbEpisode ep;
-        ep.episodeNumber = e.value(QLatin1String("episode_number")).toInt();
-        ep.name = e.value(QLatin1String("name")).toString();
-        ep.overview = e.value(QLatin1String("overview")).toString();
-        ep.airDate = e.value(QLatin1String("air_date")).toString();
-        ep.tmdbId = e.value(QLatin1String("id")).toInt();
-        ep.stillPath = e.value(QLatin1String("still_path")).toString();
-        ep.rating = e.value(QLatin1String("vote_average")).toDouble();
-        ep.runtime = e.value(QLatin1String("runtime")).toInt();
+        TmdbEpisode ep = episodeFromJson(ev.toObject());
+        if (ep.seasonNumber <= 0)
+            ep.seasonNumber = season;
         out.append(ep);
     }
+    return out;
+}
+
+QVector<TmdbEpisodeGroupInfo> TmdbClient::episodeGroups(int showId, bool *ok) {
+    const QByteArray data = fetch(
+        QStringLiteral("%1/tv/%2/episode_groups?api_key=%3")
+            .arg(QLatin1String(kBaseUrl)).arg(showId).arg(apiKey()), ok);
+    return parseEpisodeGroups(data);
+}
+
+QVector<TmdbEpisodeGroup> TmdbClient::episodeGroup(const QString &groupId, bool *ok) {
+    // Group IDs are hex strings; never put anything else into the URL.
+    static const QRegularExpression safe(QStringLiteral("^[0-9a-fA-F]{1,64}$"));
+    if (!safe.match(groupId).hasMatch()) {
+        if (ok) *ok = false;
+        return {};
+    }
+    const QByteArray data = fetch(
+        QStringLiteral("%1/tv/episode_group/%2?api_key=%3")
+            .arg(QLatin1String(kBaseUrl), groupId, apiKey()), ok);
+    return parseEpisodeGroup(data);
+}
+
+QVector<TmdbEpisodeGroupInfo> TmdbClient::parseEpisodeGroups(const QByteArray &json) {
+    QVector<TmdbEpisodeGroupInfo> out;
+    for (const auto &gv :
+         QJsonDocument::fromJson(json).object().value(QLatin1String("results")).toArray()) {
+        const QJsonObject g = gv.toObject();
+        TmdbEpisodeGroupInfo info;
+        info.id = g.value(QLatin1String("id")).toString();
+        info.name = g.value(QLatin1String("name")).toString();
+        info.type = g.value(QLatin1String("type")).toInt();
+        info.groupCount = g.value(QLatin1String("group_count")).toInt();
+        info.episodeCount = g.value(QLatin1String("episode_count")).toInt();
+        if (!info.id.isEmpty())
+            out.append(info);
+    }
+    return out;
+}
+
+QVector<TmdbEpisodeGroup> TmdbClient::parseEpisodeGroup(const QByteArray &json) {
+    QVector<TmdbEpisodeGroup> out;
+    for (const auto &gv :
+         QJsonDocument::fromJson(json).object().value(QLatin1String("groups")).toArray()) {
+        const QJsonObject g = gv.toObject();
+        TmdbEpisodeGroup group;
+        group.order = g.value(QLatin1String("order")).toInt();
+        group.name = g.value(QLatin1String("name")).toString();
+        QVector<QPair<int, TmdbEpisode>> ordered;
+        for (const auto &ev : g.value(QLatin1String("episodes")).toArray()) {
+            const QJsonObject e = ev.toObject();
+            ordered.append({e.value(QLatin1String("order")).toInt(), episodeFromJson(e)});
+        }
+        std::stable_sort(ordered.begin(), ordered.end(),
+                         [](const auto &a, const auto &b) { return a.first < b.first; });
+        for (const auto &entry : ordered)
+            group.episodes.append(entry.second);
+        out.append(group);
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [](const TmdbEpisodeGroup &a, const TmdbEpisodeGroup &b) {
+                         return a.order < b.order;
+                     });
     return out;
 }
 

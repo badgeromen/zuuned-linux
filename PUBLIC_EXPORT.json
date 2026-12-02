@@ -11,11 +11,12 @@
   "historyIncluded": false,
   "privateCredentialsIncluded": false,
   "bundledApiDefaultsIncluded": true,
-  "files": 714,
+  "files": 976,
   "excluded": [
     ".gitmodules",
     "docs/MUSIC_VISUALIZER.md",
     "libzune",
+    "libzune/docs/HD_ARTWORK_HANDOFF_2026-10-22.md",
     "libzune/src/mtpz_keys.h",
     "libzune/vendor/ffmpeg-include/libavcodec",
     "libzune/vendor/ffmpeg-include/libavformat",

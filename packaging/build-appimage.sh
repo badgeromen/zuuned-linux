@@ -41,6 +41,15 @@ zuuned_tools="${ZUUNED_APPIMAGE_TOOLS:-$PWD/packaging/appimage-tools}"
 mkdir -p "$zuuned_tools"
 zuuned_tools=$(realpath "$zuuned_tools")
 
+# linuxdeploy runs every linuxdeploy-plugin-* it finds beside itself or on
+# PATH, so a cache holding both architectures' tools handed an x86_64 build
+# the aarch64 Qt plugin (December 1, 2026: "plugin-qt-aarch64.AppImage
+# --plugin-api-version failed"). The tools run from a directory holding only
+# this architecture's locked files.
+zuuned_tools_run="$zuuned_build/tools-$zuuned_arch"
+rm -rf "$zuuned_tools_run"
+mkdir -p "$zuuned_tools_run"
+
 # Cache hits are verified too. A moving upstream continuous URL can never
 # silently change the build tool; archive these pinned inputs with the release.
 while read -r filename digest url; do
@@ -53,10 +62,11 @@ while read -r filename digest url; do
             || { echo "Tool checksum changed: $filename. Review a deliberate lock update; do not bypass this check." >&2; exit 1; }
         mv "$zuuned_tools/$filename.download" "$zuuned_tools/$filename"
     fi
-    printf '%s  %s\n' "$digest" "$zuuned_tools/$filename" | sha256sum --check --status \
+    install -m755 "$zuuned_tools/$filename" "$zuuned_tools_run/$filename"
+    printf '%s  %s\n' "$digest" "$zuuned_tools_run/$filename" | sha256sum --check --status \
         || { echo "Cached tool checksum mismatch: $filename" >&2; exit 1; }
-    chmod +x "$zuuned_tools/$filename"
 done < "$zuuned_tools_lock"
+zuuned_tools="$zuuned_tools_run"
 
 cmake -B "$zuuned_build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
     "-DZUUNED_SOURCE_REVISION=${ZUUNED_SOURCE_REVISION:-}" \
@@ -64,7 +74,8 @@ cmake -B "$zuuned_build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PRE
     "-DZUUNED_SOURCE_DIRTY=${ZUUNED_SOURCE_DIRTY:-}" \
     "-DZUUNED_LIBZUNE_DIRTY=${ZUUNED_LIBZUNE_DIRTY:-}" \
     "-DZUUNED_SOURCE_BRANCH=${ZUUNED_SOURCE_BRANCH:-}" \
-    "-DZUUNED_LIBZUNE_BRANCH=${ZUUNED_LIBZUNE_BRANCH:-}"
+    "-DZUUNED_LIBZUNE_BRANCH=${ZUUNED_LIBZUNE_BRANCH:-}" \
+    "-DZUUNED_UPDATE_FEED=${ZUUNED_UPDATE_FEED:-}"
 cmake --build "$zuuned_build" --parallel "${ZUUNED_BUILD_JOBS:-4}"
 rm -rf "$zuuned_appdir" # Only the fixed generated AppDir, never user data.
 DESTDIR="$zuuned_appdir" cmake --install "$zuuned_build"

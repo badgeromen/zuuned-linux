@@ -162,14 +162,23 @@ QVariantMap artistMap(const QJsonObject &object, const QString &provider) {
         if (object.contains(QStringLiteral("nb_album")))
             subtitle += QStringLiteral(" · %1 albums").arg(object.value(QStringLiteral("nb_album")).toInt());
     } else {
+        QSet<QString> linkedDeezerIds;
         for (const auto &value : object.value(QStringLiteral("relations")).toArray()) {
             const QUrl relation(value.toObject().value(QStringLiteral("url")).toObject()
                                     .value(QStringLiteral("resource")).toString());
-            if (relation.host() != QLatin1String("www.deezer.com") && relation.host() != QLatin1String("deezer.com")) continue;
+            if (!relation.isValid() || !relation.userInfo().isEmpty()
+                || (relation.scheme() != QLatin1String("https") && relation.scheme() != QLatin1String("http"))
+                || (relation.host() != QLatin1String("www.deezer.com") && relation.host() != QLatin1String("deezer.com"))) continue;
             static const QRegularExpression artistPath(QStringLiteral("^/(?:[a-z]{2}/)?artist/([1-9][0-9]*)/?$"));
             const auto match = artistPath.match(relation.path());
-            if (match.hasMatch()) out.insert(QStringLiteral("deezerId"), match.captured(1));
+            if (match.hasMatch()) {
+                const auto linked = deezerId(match.captured(1));
+                if (!linked.isEmpty()) linkedDeezerIds.insert(linked);
+            }
         }
+        // Conflicting links are not permission to select an arbitrary artist.
+        if (linkedDeezerIds.size() == 1)
+            out.insert(QStringLiteral("deezerId"), *linkedDeezerIds.cbegin());
     }
     out.insert(QStringLiteral("subtitle"), subtitle);
     out.insert(QStringLiteral("sub"), subtitle);
@@ -502,6 +511,91 @@ QStringList MusicIdentityClient::fanartArtistUrls(const QString &mbid, QString *
         },
         [](const auto &o) { return o.value(QStringLiteral("artistthumb")).toArray().isEmpty(); }, error, true);
     return fanartImages(body.value(QStringLiteral("artistthumb")).toArray());
+}
+
+QVariantMap MusicIdentityClient::hdArtistArtwork(const QString &name, const QVariantMap &context) const {
+    const auto match = resolveArtistArtwork(name, context);
+    QVariantMap result{{"status", match.status}, {"reason", match.reason}, {"identity", match.identity}};
+    QStringList backgrounds, portraits;
+    QVariantList provenance;
+    QString error;
+    const auto mbid = match.identity.value("artistMbid").toString();
+    if (validMbid(mbid)) {
+        const auto body = json(fanartUrl('/' + mbid), "Fanart.tv", [mbid](const auto &o) {
+            if (o.isEmpty()) return true;
+            const auto id = o.value("mbid_id").toString();
+            if (!id.isEmpty() && id.compare(mbid, Qt::CaseInsensitive)) return false;
+            for (const auto *key : {"artistbackground", "artistthumb"})
+                if (o.contains(key) && !o.value(key).isArray()) return false;
+            return !id.isEmpty() || o.contains("artistbackground") || o.contains("artistthumb");
+        }, [](const auto &o) { return o.value("artistbackground").toArray().isEmpty()
+                                  && o.value("artistthumb").toArray().isEmpty(); }, &error, true);
+        backgrounds = fanartImages(body.value("artistbackground").toArray());
+        portraits = fanartImages(body.value("artistthumb").toArray());
+        for (const auto *role : {"artistbackground", "artistthumb"}) {
+            for (const auto &entry : body.value(role).toArray()) {
+                const auto object = entry.toObject();
+                const auto url = imageUrl(object.value("url").toString());
+                if (!url.isEmpty()) provenance.append(QVariantMap{{"provider", "fanart.tv"},
+                    {"url", url}, {"providerId", mbid}, {"assetId", object.value("id").toString()},
+                    {"copyright", object.value("copyright").toString()},
+                    {"copyrightUrl", object.value("copyright_link").toString()}});
+            }
+        }
+    }
+    QString linkedPortrait;
+    if (validMbid(mbid)) {
+        // Resolve the explicit relationship even when Fanart already supplied
+        // pictures: it is an alternative, not only a last-resort name search.
+        QString detailsError;
+        const auto details = artistDetails("musicbrainz", mbid, &detailsError);
+        const auto linkedId = details.value("deezerId").toString();
+        if (!linkedId.isEmpty()) {
+            const auto linked = artistDetails("deezer", linkedId, &detailsError);
+            linkedPortrait = linked.value("portraitUrl").toString();
+            if (!linkedPortrait.isEmpty()) {
+                if (!portraits.contains(linkedPortrait)) portraits.append(linkedPortrait);
+                provenance.append(QVariantMap{{"provider", "deezer"}, {"providerId", linkedId},
+                    {"url", linkedPortrait}, {"linkedBy", "musicbrainz"}, {"artistMbid", mbid}});
+            }
+        }
+        if (error.isEmpty()) error = detailsError;
+    } else if (!match.imageUrl.isEmpty()) {
+        portraits.append(match.imageUrl);
+        provenance.append(QVariantMap{{"provider", match.identity.value("provider")},
+            {"providerId", match.identity.value("providerId")}, {"url", match.imageUrl}});
+    }
+    // Keep verified portraits as actual download fallbacks even when Fanart
+    // advertises backgrounds whose URLs later fail. Reserve a slot for Deezer
+    // so a large Fanart collection cannot hide the additional source.
+    auto boundedWithAlternative = [](QStringList urls, const QString &alternative, int limit) {
+        urls.removeDuplicates();
+        if (alternative.isEmpty()) return urls.mid(0, limit);
+        urls.removeAll(alternative);
+        urls = urls.mid(0, limit - 1);
+        urls.append(alternative);
+        return urls;
+    };
+    QStringList backgroundCandidates = backgrounds.mid(0, 6);
+    for (const auto &portrait : portraits)
+        if (!backgroundCandidates.contains(portrait)) backgroundCandidates.append(portrait);
+    backgroundCandidates = boundedWithAlternative(backgroundCandidates, linkedPortrait, 8);
+    const auto thumbnails = boundedWithAlternative(portraits, linkedPortrait, 4);
+    QStringList gallery = backgrounds.isEmpty() ? portraits : backgrounds;
+    gallery = boundedWithAlternative(gallery, linkedPortrait, 6);
+    if (!backgroundCandidates.isEmpty()) { result["status"] = "ready"; result["reason"] = "Artwork belongs to the resolved artist."; }
+    else if (!error.isEmpty()) { result["status"] = "providerUnavailable"; result["reason"] = error; }
+    result["backgroundUrls"] = backgroundCandidates;
+    result["thumbnailUrls"] = thumbnails;
+    result["galleryUrls"] = gallery;
+    QVariantList selectedProvenance;
+    for (const auto &entry : provenance) {
+        const auto url = entry.toMap().value("url").toString();
+        if (backgroundCandidates.contains(url) || thumbnails.contains(url) || gallery.contains(url))
+            selectedProvenance.append(entry);
+    }
+    result["provenance"] = selectedProvenance.mid(0, 64);
+    return result;
 }
 
 QStringList MusicIdentityClient::searchFanartArtistUrls(const QString &name, QString *error) const {

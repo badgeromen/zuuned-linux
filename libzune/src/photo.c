@@ -6,6 +6,7 @@
  */
 
 #include "zune_internal.h"
+#include "hd/hd_artist_index.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -499,6 +500,7 @@ int zune_purge_photo(ZuneDevice *dev, uint32_t item_id) {
         zune_set_error("Invalid device");
         return ZUNE_BLOWN;
     }
+    artist_index_drop(dev);   /* a delete may change artists */
     int ret = mtp_delete_object(&dev->ptp, item_id);
     if (ret != 0) {
         ZLOG(ZUNE_CHATTER_SCREAM, "libzune", "delete photo failed: item %u", item_id);

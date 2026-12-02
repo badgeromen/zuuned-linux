@@ -788,6 +788,86 @@ int main(int argc, char **argv) {
         check(resolve(true, true, true, false, {{"provider", "musicbrainz"}, {"providerId", artistA}}).status == "ready",
               "manual artist ID bypasses ambiguous name search");
     }
+    {
+        const QString deezerPortrait = "https://cdn-images.dzcdn.net/images/artist/verified/1000x1000.jpg";
+        const QVariantMap pin{{"provider", "musicbrainz"}, {"providerId", artistA}};
+        auto exercise = [&](int fanartStatus, int deezerStatus, QJsonArray relations, bool manyBackgrounds) {
+            int nameSearches = 0, deezerRequests = 0;
+            MusicIdentityClient client([&](const QUrl &url, bool) {
+                if (url.path() == "/ws/2/artist/" || url.path() == "/search/artist") {
+                    ++nameSearches; return response({});
+                }
+                if (url.host() == "musicbrainz.org") {
+                    auto row = artist(artistA, "Pinned Artist"); row.insert("relations", relations);
+                    return response(row);
+                }
+                if (url.host() == "api.deezer.com") {
+                    ++deezerRequests;
+                    check(url.path() == "/artist/77", "HD alternatives request only the linked Deezer ID");
+                    return response(deezerArtist(77, "Different display spelling", deezerPortrait), deezerStatus);
+                }
+                if (url.host() == "webservice.fanart.tv") {
+                    QJsonArray backgrounds;
+                    for (int i = 0; i < (manyBackgrounds ? 12 : 1); ++i)
+                        backgrounds.append(QJsonObject{{"url", QString("https://assets.fanart.tv/bg-%1.jpg").arg(i)}, {"likes", 100-i}});
+                    return response({{"mbid_id", artistA}, {"artistbackground", backgrounds},
+                        {"artistthumb", QJsonArray{QJsonObject{{"url", portraitA}}}}}, fanartStatus);
+                }
+                return response({}, 404);
+            }, cache(QUuid::createUuid().toString()));
+            auto result = client.hdArtistArtwork("Local alias", pin);
+            check(nameSearches == 0 && result.value("identity").toMap().value("artistMbid") == artistA,
+                  "HD alternatives retain pinned MusicBrainz identity without same-name searches");
+            result.insert("deezerRequests", deezerRequests);
+            return result;
+        };
+        auto relationship = [](const QString &url) {
+            return QJsonObject{{"type", "streaming"}, {"url", QJsonObject{{"resource", url}}}};
+        };
+        const QJsonArray linked{relationship("https://www.deezer.com/en/artist/77")};
+        const auto enriched = exercise(200, 200, linked, true);
+        const auto gallery = enriched.value("galleryUrls").toStringList();
+        const auto backgroundUrls = enriched.value("backgroundUrls").toStringList();
+        check(enriched.value("status") == "ready" && enriched.value("deezerRequests").toInt() == 1,
+              "HD artwork fetches linked Deezer alternatives even when Fanart supplies pictures");
+        check(gallery.size() == 6 && gallery.last() == deezerPortrait
+              && gallery.first() == "https://assets.fanart.tv/bg-0.jpg",
+              "bounded gallery reserves a visible Deezer alternative and preserves top Fanart backgrounds");
+        check(backgroundUrls.size() == 8 && backgroundUrls.contains(portraitA) && backgroundUrls.last() == deezerPortrait,
+              "background download candidates retain verified portrait fallbacks after Fanart backgrounds");
+        check(enriched.value("thumbnailUrls").toStringList().contains(deezerPortrait),
+              "linked Deezer portrait can also become the artist thumbnail");
+        bool actualSource = false;
+        for (const auto &value : enriched.value("provenance").toList()) {
+            const auto row = value.toMap();
+            if (row.value("url") == deezerPortrait)
+                actualSource = row.value("provider") == "deezer" && row.value("providerId") == "77"
+                    && row.value("linkedBy") == "musicbrainz" && row.value("artistMbid") == artistA;
+        }
+        check(actualSource, "Deezer image provenance identifies actual provider and verified MusicBrainz relationship");
+        const auto unavailable = exercise(200, 503, linked, false);
+        check(unavailable.value("status") == "ready"
+              && !unavailable.value("galleryUrls").toStringList().contains(deezerPortrait),
+              "Deezer outage never discards usable Fanart artwork");
+        const auto fanartUnavailable = exercise(503, 200, linked, false);
+        check(fanartUnavailable.value("status") == "ready"
+              && fanartUnavailable.value("backgroundUrls").toStringList() == QStringList{deezerPortrait},
+              "linked Deezer portrait fills HD background when Fanart is unavailable");
+        const auto missing = exercise(200, 200, {}, false);
+        check(missing.value("deezerRequests").toInt() == 0,
+              "missing provider relationship never triggers a guessed Deezer artist search");
+        const auto conflicting = exercise(200, 200,
+            {relationship("https://www.deezer.com/artist/77"), relationship("https://www.deezer.com/artist/88")}, false);
+        check(conflicting.value("deezerRequests").toInt() == 0,
+              "conflicting Deezer artist relationships cannot select an arbitrary portrait");
+        const auto unsafe = exercise(200, 200,
+            {relationship("https://www.deezer.com.evil.test/artist/77"),
+             relationship("https://user@www.deezer.com/artist/77"),
+             relationship("ftp://www.deezer.com/artist/77"),
+             relationship("https://www.deezer.com/artist/77777777777777777777777777777777")}, false);
+        check(unsafe.value("deezerRequests").toInt() == 0,
+              "HD provider relationships reject lookalike hosts, credentials, unsupported schemes and oversized IDs");
+    }
     printf("Music identity/provider fixture: %d checks, %d failures; no live providers or library\n", checks, failures);
     return failures ? 1 : 0;
 }

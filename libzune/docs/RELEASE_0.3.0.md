@@ -267,8 +267,9 @@ Appendix C has the measurements.
   proven by `tests/send-retry.c` only.
 - macOS: the Darwin build (`driverkit_usb.c`, the sips and Homebrew branches,
   the install name) changed but was not built.
-- ZMDB scans still cap libraries at 10,000 tracks, 2,000 albums and similar
-  (now named `ZMDB_MAX_*` in `zmdb.c`).
+- ZMDB scans capped libraries at 10,000 tracks, 2,000 albums and similar
+  (fixed November 14: arrays are sized from the database, and a descriptor
+  beyond what a ZMDB can hold fails the scan; Appendix C).
 - The PTP cancel is not sent after a failed header write in split framing or
   a failed first chunk in combined framing.
 - The Zune 80's read flips (Appendix C): a fault in that unit. MTP has no

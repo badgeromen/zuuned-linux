@@ -13,6 +13,9 @@ import QtQuick.Dialogs
 Item {
     id: root
 
+    // Settings → Health → Updates asks Main.qml to open the update sheet.
+    signal updateSheetRequested()
+
     function typeColor(t) {
         if (t === "music") return Theme.pink
         if (t === "movies") return Theme.orange
@@ -218,10 +221,11 @@ Item {
         border.color: on ? Qt.rgba(Theme.pink.r, Theme.pink.g, Theme.pink.b, 0.5)
                          : Theme.glassBorder
         Behavior on color { ColorAnimation { duration: 120 } }
+        // Centered with the same 3 px gap on every side.
         Rectangle {
             width: 16; height: 16; radius: 8
-            y: 2
-            x: sw.on ? sw.width - width - 2 : 2
+            anchors.verticalCenter: parent.verticalCenter
+            x: sw.on ? sw.width - width - 3 : 3
             color: "#ffffff"
             Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
         }
@@ -590,11 +594,13 @@ Item {
                     spacing: Theme.spaceXl
 
                     Sblk {
-                        visible: (LibraryService.musicProbeFailures || []).length > 0
+                        id: retrySongs
+                        readonly property var rows: (LibraryService.musicProbeFailures || []).filter(f => !f.damaged)
+                        visible: rows.length > 0
                         title: "Songs waiting for another read"
                         desc: "These files could not be read. Your saved song information stays intact; the next scan will retry."
                         Repeater {
-                            model: (LibraryService.musicProbeFailures || []).slice(0, 5)
+                            model: retrySongs.rows.slice(0, 5)
                             delegate: Text {
                                 required property var modelData
                                 Layout.fillWidth: true
@@ -605,8 +611,33 @@ Item {
                             }
                         }
                         CaptionText {
-                            visible: (LibraryService.musicProbeFailures || []).length > 5
-                            text: (LibraryService.musicProbeFailures || []).length + " songs will retry."
+                            visible: retrySongs.rows.length > 5
+                            text: retrySongs.rows.length + " songs will retry."
+                        }
+                    }
+
+                    // Damaged files are never songs: they are not in the library,
+                    // cannot be queued and are never synced until replaced.
+                    Sblk {
+                        id: damagedSongs
+                        readonly property var rows: (LibraryService.musicProbeFailures || []).filter(f => f.damaged)
+                        visible: rows.length > 0
+                        title: "Damaged songs"
+                        desc: "These files do not begin with audio: their start is missing or overwritten. They are left out of your library and never synced. Replace a file and it comes back on the next scan."
+                        Repeater {
+                            model: damagedSongs.rows.slice(0, 8)
+                            delegate: Text {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                text: modelData.filepath
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.customizeBodySize
+                                wrapMode: Text.WrapAnywhere
+                            }
+                        }
+                        CaptionText {
+                            visible: damagedSongs.rows.length > 8
+                            text: damagedSongs.rows.length + " damaged songs."
                         }
                     }
 
@@ -1028,6 +1059,16 @@ Item {
                     }
 
                     Sblk {
+                        title: "Zune HD artist artwork"
+                        desc: "Automatically find and prepare artist backgrounds and gallery pictures. Your custom choices stay in place."
+                        Sw {
+                            on: AppSettings.hdArtistArtAutomatic
+                            onToggled: AppSettings.hdArtistArtAutomatic = !AppSettings.hdArtistArtAutomatic
+                        }
+                        PhaseNote { text: "Artwork joins your sync queue. Music still syncs when no matching pictures are available." }
+                    }
+
+                    Sblk {
                         title: "Transcode acceleration"
                         desc: "hardware video decode when your GPU supports it — ~4x faster transcodes."
                         Seg {
@@ -1225,7 +1266,7 @@ Item {
                                     // to a row icon. First cover wears
                                     // the label (stable, no re-roll).
                                     readonly property var artUrls: {
-                                        void LibraryService.artPaths
+                                        void LibraryService.artRevision
                                         const rows = LibraryService
                                             .playlistTracks(mixRow.modelData.id)
                                         const seen = ({})
@@ -1238,7 +1279,7 @@ Item {
                                             if (seen[key])
                                                 continue
                                             seen[key] = true
-                                            const u = LibraryService.artPaths[key] ?? ""
+                                            const u = LibraryService.artUrlForKey(key)
                                             if (u !== "")
                                                 urls.push(u)
                                         }
@@ -1498,6 +1539,16 @@ Item {
                                 text: "show me"
                                 onClicked: Window.window.showOnboarding = true
                             }
+                        }
+                    }
+
+                    Sblk {
+                        title: "Updates"
+                        desc: "new versions of zuuned, from GitHub."
+                        UpdateSettings {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: Theme.artworkSettingsMaxWidth
+                            onSheetRequested: root.updateSheetRequested()
                         }
                     }
 

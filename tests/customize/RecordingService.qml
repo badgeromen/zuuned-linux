@@ -8,12 +8,17 @@ QtObject {
     property var albumArtworkStatus: ({})
     property var artistArtworkStatus: ({})
     property var artworkRetries: []
+    property var hdPreviewRequests: []
     function artKey(artist, album) { return artist + "/" + album }
     function retryArtwork(kind, context) { artworkRetries = artworkRetries.concat([{kind, context}]) }
 
     signal customizeArtReady(string requestId, var urls, string error)
     signal customizeIdentityReady(string requestId, var results, string error)
     signal customizationFinished(string requestId, bool success, string error)
+    signal hdArtistArtworkPreviewReady(string requestId, string artist, var manifest, string status)
+    function requestHdArtistArtworkPreview(requestId, artist, explicitSearch) {
+        hdPreviewRequests = hdPreviewRequests.concat([{requestId, artist, explicitSearch}])
+    }
 
     function customizeContext(kind, context) { return context }
 
@@ -43,5 +48,6 @@ QtObject {
         albumArtworkStatus = ({})
         artistArtworkStatus = ({})
         artworkRetries = []
+        hdPreviewRequests = []
     }
 }

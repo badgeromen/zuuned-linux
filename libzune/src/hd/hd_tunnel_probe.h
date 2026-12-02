@@ -116,6 +116,15 @@ typedef struct {
     int wounded;
     uint16_t failed_response;
     const char *failure;
+    /* Parameters of the last complete reply that matched no captured shape;
+     * diagnostics only. */
+    uint32_t unexpected_reply[5];
+    int unexpected_count;
+    /* The last complete reply of any shape, for the caller's control
+     * summary; zero parameters when the transaction itself failed. */
+    uint16_t last_response;
+    uint32_t last_reply[5];
+    int last_count;
 } HdTunnelProbe;
 static int hd_tunnel_ready(HdTunnelProbe *p) {
     if ((p->stop && *p->stop) || ZUNE_FLAG_GET(p->dev->cancel_requested) || ZUNE_FLAG_GET(p->dev->disconnecting)) {
@@ -134,6 +143,9 @@ static int hd_tunnel_transaction(HdTunnelProbe *p, uint16_t op, uint32_t *params
     if (!cleanup && !hd_tunnel_ready(p)) return -1;
     int ret = ptp_transaction(&p->dev->ptp, op, params, count, flags, send, send_len,
                               receive, receive_len, &rc, reply, &reply_count);
+    p->last_response = rc;
+    p->last_count = ret || reply_count < 0 ? 0 : reply_count > 5 ? 5 : reply_count;
+    for (int i = 0; i < p->last_count; ++i) p->last_reply[i] = reply[i];
     if (ret || rc != PTP_RC_OK) {
         p->failed_response = rc; p->failure = "transaction-failed";
         /* A non-OK complete response allows orderly close. A lost response
@@ -146,7 +158,12 @@ static int hd_tunnel_transaction(HdTunnelProbe *p, uint16_t op, uint32_t *params
     else if (op == 0x9230) valid = reply_count == 0;
     else if (op == 0x922d) valid = reply_count == 3 && reply[0] == 0 && reply[1] == 3 && reply[2] == 0;
     else if (op == 0x922c) valid = reply_count == 4 && reply[0] == 0 && reply[1] == 3 && reply[3] == send_len;
-    if (!valid) { p->failed_response = rc; p->failure = "unexpected-response-parameters"; return -1; }
+    if (!valid) {
+        p->failed_response = rc; p->failure = "unexpected-response-parameters";
+        p->unexpected_count = reply_count < 0 ? 0 : reply_count > 5 ? 5 : reply_count;
+        for (int i = 0; i < p->unexpected_count; ++i) p->unexpected_reply[i] = reply[i];
+        return -1;
+    }
     return 0;
 }
 
@@ -156,7 +173,7 @@ static int hd_tunnel_transaction(HdTunnelProbe *p, uint16_t op, uint32_t *params
 static int hd_tunnel_probe_report(ZuneDevice *dev, int acknowledge, FILE *out,
                                  volatile sig_atomic_t *stop) {
     if (!dev || !out || (acknowledge != 0 && acknowledge != 1)) return -1;
-    HdTunnelProbe p = {dev, out, stop, 0, 0, 0, "not-started"};
+    HdTunnelProbe p = {dev, out, stop, 0, 0, 0, "not-started", {0}, 0, 0, {0}, 0};
     int opened = 0, passed = 0, cleanup_ok = 1;
     uint8_t *data = NULL; uint32_t length = 0;
     fprintf(out, "hd-tunnel-probe-v1\nscope\texperimental USB PPP LCP only; no catalog or artwork\n");

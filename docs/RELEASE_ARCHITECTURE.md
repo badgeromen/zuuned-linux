@@ -158,8 +158,10 @@ and [GNU's license FAQ](https://www.gnu.org/licenses/gpl-faq.en.html).
 
 Keep build scripts portable and CI files thin so either CI host can be replaced.
 Use explicit per-platform release configuration instead of copying whole workflows.
-Start with a manually approved release command; automatic updates and package-store
-distribution can follow a proven release process.
+Start with a manually approved release command; package-store distribution can
+follow a proven release process. In-app updates (November 14, 2026) are opt-in for
+users and limited to official builds made with `ZUUNED_UPDATE_FEED`; each release
+must carry Ed25519-signed update descriptions. See [AUTO_UPDATE.md](AUTO_UPDATE.md).
 
 Back up Gitea repositories, database, configuration and required private inputs to
 an independent encrypted destination. Exercise restore before relying on it.

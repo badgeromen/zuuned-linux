@@ -338,9 +338,13 @@ static int read_number(const char **s)
 }
 
 /* Pattern 1: SxxExx anywhere (case insensitive), e.g. "Show Name - S01E05 -
- * Episode Title". The series is the text before it, else the grandparent
- * folder (.../That 70s Show/Season 1/S01E01.mkv), else "Unknown Series".
- * Returns 1 with the outputs set, 0 when the name has no SxxExx. */
+ * Episode Title". Up to three spaces, tabs, dots, underscores or dashes may
+ * separate the season from the episode ("S02 E11", "S02.E11", "S02 - E11"):
+ * without that, "S02 E11" fell through to the episode-only " E11" pattern
+ * and every season decoded as season 1. The series is the text before it,
+ * else the grandparent folder (.../That 70s Show/Season 1/S01E01.mkv), else
+ * "Unknown Series". Returns 1 with the outputs set, 0 when the name has no
+ * SxxExx. */
 static int decode_season_episode(const char *filepath, const char *name,
                                  char **out_series, int *out_season,
                                  int *out_episode)
@@ -351,9 +355,13 @@ static int decode_season_episode(const char *filepath, const char *name,
             const char *sp = p + 1;
             int s = read_number(&sp);
             int e = -1;
-            if ((*sp == 'E' || *sp == 'e')
-                && isdigit((unsigned char)sp[1])) {
-                sp++;
+            const char *ep = sp;
+            for (int gap = 0; gap < 3 && (*ep == ' ' || *ep == '\t' || *ep == '.'
+                                          || *ep == '_' || *ep == '-'); gap++)
+                ep++;
+            if ((*ep == 'E' || *ep == 'e')
+                && isdigit((unsigned char)ep[1])) {
+                sp = ep + 1;
                 e = read_number(&sp);
             }
             if (s >= 0 && e >= 0) {

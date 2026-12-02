@@ -6,11 +6,12 @@ import Zuuned
 // Local video library — port of LibraryVideosView.swift.
 // Pivots: Movies / TV Shows / Anime / Music Videos / Other / Needs
 // Match (one pivot family with the device page — grid study
-// 2026-09-06). Poster cards appear only when FULLY ready (TMDB lookup
-// done + poster on disk) — the "pop pop pop" as lookups finish. TV
-// tiles show immediately from folder-truth, with frame-grab faces when
-// TMDB has no poster yet. Music Videos / Other are filed by hand and
-// skip the readiness gate entirely.
+// 2026-09-06). Every movie has a card from the moment it is scanned,
+// under its cleaned file name with a blank poster until its TMDB lookup
+// fills it in (until 2026-12-01 cards appeared only once looked up, so a
+// large or offline library showed an empty Movies tab). TV tiles show
+// immediately from folder-truth, with frame-grab faces when TMDB has no
+// poster yet. Music Videos / Other are filed by hand.
 Item {
     id: root
 
@@ -415,7 +416,7 @@ Item {
 
                     readonly property bool isMovie: root.currentTab === "Movies"
                     // Filed shelves: flat single files, like movies but
-                    // with no detail page and no readiness gate
+                    // with no detail page
                     readonly property bool isFiled:
                         root.currentTab === "Music Videos"
                         || root.currentTab === "Other"

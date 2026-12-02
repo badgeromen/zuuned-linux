@@ -65,6 +65,17 @@ explicit identity requires a MusicBrainz URL relationship identifying the
 Deezer artist. Name-only fallback requires one exact Deezer result and skips
 placeholders. Artist portraits never substitute album artwork.
 
+HD discovery also offers the explicitly linked Deezer portrait when Fanart has
+pictures, preserving the selected MusicBrainz identity. The six-picture gallery
+and four-thumbnail candidate lists reserve a slot for that alternative. The
+eight-background download list retains verified portraits after preferred
+Fanart backgrounds, so a broken background URL need not strand a valid portrait.
+Provenance records Deezer's actual artist ID and the MusicBrainz relationship;
+a provider outage never discards good pictures from the other source. Conflicting
+Deezer relationships, malformed IDs and lookalike/credentialed URLs are ignored.
+MusicBrainz image links are not scraped as HTML or guessed into image downloads.
+The provider fixture currently passes 117 checks, including these cases.
+
 Call `ArtistImageService::setCustomizationPaused(true)` on the UI thread
 **before** an artist Apply/reset starts its worker. This invalidates and retains
 active/queued portrait requests, including a destination name that only the

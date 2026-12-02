@@ -194,6 +194,19 @@ QtObject {
     readonly property int artworkSettingsControlHeight: 36
     readonly property int artworkSettingsSliderWidth: 300
 
+    // Updates — the one-time consent card, the update sheet and the settings
+    // switches (the same switch as Settings' toggles).
+    readonly property int updateCardWidth: 360
+    readonly property int updateCardDelay: 4000      // after start-up and onboarding
+    readonly property int updateSheetWidth: 460
+    readonly property int updateNotesHeight: 220
+    readonly property int updateActionWidth: 160
+    readonly property int switchWidth: 40
+    readonly property int switchHeight: 22
+    readonly property int switchKnob: 16
+    readonly property int switchInset: 3
+    readonly property color switchKnobColor: "#ffffff"
+
     // ── Fonts ──
     readonly property FontLoader marker: FontLoader {
         source: "fonts/PermanentMarker-Regular.ttf"

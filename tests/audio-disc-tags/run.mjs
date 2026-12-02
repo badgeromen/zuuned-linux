@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 const repo=path.resolve(import.meta.dirname,'../..');
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'zuuned-disc-tags-'));
@@ -62,7 +62,47 @@ try {
     equal(convert(fixture('mp3'),'retag').tags.disc,undefined);
     equal(convert(fixture('mp3',{disc:'junk'}),'retag').tags.disc,undefined);
     equal(convert(fixture('mp3',{disc:'2/1'}),'retag').tags.disc,undefined);
-    console.log(`PASS ${checks} audio disc-tag checks (real FLAC/Ogg/MP3, decoding and lossless retag)`);
+    // A full disk: every write past a file size limit fails (EFBIG, as
+    // ENOSPC would). The conversion fails and leaves no partial file; an
+    // in-place edit leaves the original untouched.
+    function longFixture(ext) {
+        const f=path.join(temp,`long-${serial++}.${ext}`);
+        run('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=440:duration=3',
+            '-c:a',ext==='mp3'?'libmp3lame':'flac','-metadata','title=Original title',
+            '-metadata','artist=Original artist','-metadata','track=4/9',f]);
+        return f;
+    }
+    function attempt(kind,input,limit) {
+        const dir=fs.mkdtempSync(path.join(temp,'full-'));
+        const result=spawnSync(driver,[kind,input,'0',...(limit===undefined?[]:[String(limit)])],
+            {encoding:'utf8',env:{...process.env,TMPDIR:dir}});
+        const left=fs.readdirSync(dir);
+        const size=result.status===0?fs.statSync(result.stdout.trim()).size:0;
+        fs.rmSync(dir,{recursive:true,force:true});
+        return {status:result.status,left,size};
+    }
+    let fullDiskChecks=0;
+    for (const [kind,input] of [['audio',longFixture('flac')],['retag',longFixture('mp3')]]) {
+        const whole=attempt(kind,input);
+        equal(whole.status,0);
+        // Early, mid-file and on the very last byte (only the flush sees it).
+        for (const limit of [1000,Math.floor(whole.size/2),whole.size-1]) {
+            const full=attempt(kind,input,limit);
+            equal(full.status,1);
+            assert.deepEqual(full.left,[]);checks++;
+            fullDiskChecks++;
+        }
+    }
+    const editTarget=longFixture('mp3');
+    const original=fs.readFileSync(editTarget);
+    for (const limit of [1000,original.length-1]) {
+        equal(spawnSync(driver,['edit',editTarget,'0',String(limit)]).status,1);
+        assert.deepEqual(fs.readFileSync(editTarget),original);checks++;
+        equal(fs.existsSync(editTarget+'.zuuned_edit.tmp'),false);
+        fullDiskChecks++;
+    }
+    equal(spawnSync(driver,['edit',editTarget,'0']).status,0);
+    console.log(`PASS ${checks} audio disc-tag checks (real FLAC/Ogg/MP3, decoding and lossless retag; ${fullDiskChecks} full-disk failures leave no partial file)`);
 } finally {
     for (const out of outputs) fs.rmSync(out,{force:true});
     fs.rmSync(temp,{recursive:true,force:true});

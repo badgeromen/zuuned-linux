@@ -33,9 +33,14 @@ ffmpeg -nostdin -v error -f lavfi -i 'sine=frequency=220:duration=8' -c:a libmp3
     done
     printf '</channel></rss>'
 } | gzip -9 > "$spoken_native_root/ratio.xml.gz"
-cmake -S tests/spoken-media/native -B /tmp/zuuned-spoken-native-build -G Ninja >/tmp/zuuned-spoken-native-config.log 2>&1
-cmake --build /tmp/zuuned-spoken-native-build -j4 >/tmp/zuuned-spoken-native-build.log 2>&1
+# One build directory per checkout: CMake refuses a build directory that
+# another checkout (a release tree, for one) configured.
+spoken_native_build=/tmp/zuuned-spoken-native-build-$(printf '%s' "$PWD" | sha256sum | cut -c1-12)
+cmake -S tests/spoken-media/native -B "$spoken_native_build" -G Ninja >/tmp/zuuned-spoken-native-config.log 2>&1 \
+    || { tail -n 40 /tmp/zuuned-spoken-native-config.log; exit 1; }
+cmake --build "$spoken_native_build" -j4 >/tmp/zuuned-spoken-native-build.log 2>&1 \
+    || { tail -n 40 /tmp/zuuned-spoken-native-build.log; exit 1; }
 export SPOKEN_GATE_ROOT="$spoken_native_root" ZUUNED_MPV_AO=null
 export XDG_DATA_HOME="$spoken_native_root/data" XDG_CONFIG_HOME="$spoken_native_root/config" XDG_CACHE_HOME="$spoken_native_root/cache" XDG_RUNTIME_DIR="$spoken_native_root/runtime"
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QPA_PLATFORMTHEME=''
-/tmp/zuuned-spoken-native-build/spoken-native
+"$spoken_native_build"/spoken-native

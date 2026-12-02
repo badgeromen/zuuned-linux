@@ -6,6 +6,8 @@
 #include <QStringList>
 #include <QVector>
 
+#include <atomic>
+
 class QNetworkAccessManager;
 
 // Blocking TMDB client — TMDBService.swift port. Designed for WORKER
@@ -30,6 +32,7 @@ struct TmdbResult {
 };
 
 struct TmdbEpisode {
+    int seasonNumber = 0;  // TMDB's own season of this episode
     int episodeNumber = 0;
     QString name;
     QString overview;
@@ -55,6 +58,25 @@ struct TmdbDetails {
     QHash<int, int> seasonEpisodeCounts;
 };
 
+// One of a show's episode groups: TMDB's other orderings of the same
+// episodes (TV seasons, DVD sets, story arcs). Types: 1 original air date,
+// 2 absolute, 3 DVD, 4 digital, 5 story arc, 6 production, 7 TV.
+struct TmdbEpisodeGroupInfo {
+    QString id;
+    QString name;
+    int type = 0;
+    int groupCount = 0;
+    int episodeCount = 0;
+};
+
+// One group of an episode group (a "season" in that ordering), its
+// episodes in the group's order.
+struct TmdbEpisodeGroup {
+    int order = 0;
+    QString name;
+    QVector<TmdbEpisode> episodes;
+};
+
 struct TmdbPoster {
     QString filePath;
     QString language;
@@ -68,6 +90,10 @@ public:
     TmdbClient();
     ~TmdbClient();
 
+    // Once *stop is true every request fails at once (ok=false), without
+    // waiting on the network or the rate limit: the owner is quitting.
+    void setStopFlag(const std::atomic<bool> *stop) { m_stop = stop; }
+
     // ok=false means transient failure (network/HTTP) — callers must NOT
     // treat it as "no results".
     QVector<TmdbResult> searchMovie(const QString &query, bool *ok = nullptr);
@@ -75,6 +101,13 @@ public:
     bool movieDetails(int tmdbId, TmdbDetails *out);
     bool tvDetails(int tmdbId, TmdbDetails *out);
     QVector<TmdbEpisode> seasonEpisodes(int showId, int season, bool *ok = nullptr);
+    QVector<TmdbEpisodeGroupInfo> episodeGroups(int showId, bool *ok = nullptr);
+    // Groups sorted by order, episodes by their order within each group.
+    QVector<TmdbEpisodeGroup> episodeGroup(const QString &groupId, bool *ok = nullptr);
+
+    // The JSON decoders behind the two calls above (offline tests use them).
+    static QVector<TmdbEpisodeGroupInfo> parseEpisodeGroups(const QByteArray &json);
+    static QVector<TmdbEpisodeGroup> parseEpisodeGroup(const QByteArray &json);
     // Fanart.tv needs TVDB ids for TV; 0 when absent. Cached per client.
     int tvdbIdFor(int tmdbId);
     QVector<TmdbPoster> moviePosters(int tmdbId, bool *ok = nullptr);
@@ -96,6 +129,7 @@ private:
     QElapsedTimer m_lastRequest;
 
     QHash<int, int> m_tvdbCache;
+    const std::atomic<bool> *m_stop = nullptr;
 
     friend class FanartClient;
 };

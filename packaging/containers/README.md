@@ -277,7 +277,16 @@ docker run --rm --platform linux/amd64 --user 1000:1000 \
 
 This optional pass requires a resulting v9 library, SQLite integrity, and
 preservation of existing table content and row counts except named provider
-retry counters/timestamps. A v5 input must migrate and produce the application's
+retry counters/timestamps. Two documented one-time scanner passes are
+allowed, each only for an input without its marker (`docs/VIDEO_TITLES.md`):
+
+- `video_names_v2` re-reads stored video names; only renumbered rows may
+  change, each with its episode details cleared.
+- `video_episode_lookup_v1` requeues matched episodes (`tmdb_cached` 1 to 0)
+  and keeps their details.
+
+`upgrade-video-reread.txt` counts both. User-edited rows stay as they were,
+and `sync_state` gains only those markers. A v5 input must migrate and produce the application's
 v5 rollback backup with an identical SQL dump to the input. A v9 input verifies
 reopening and preservation without requiring or claiming a v5 backup. Supplied
 spoken data must retain schema 1, integrity and its complete SQL dump, including

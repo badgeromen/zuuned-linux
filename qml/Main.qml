@@ -27,7 +27,8 @@ ApplicationWindow {
     property bool showNowPlaying: false
     function playbackArt(item) {
         if (item.spokenId) { void SpokenMediaService.revision; return SpokenMediaService.cover(item.spokenId) }
-        return LibraryService.artPaths[LibraryService.artKey(item.artist ?? "", item.album ?? "")] ?? ""
+        void LibraryService.artRevision
+        return LibraryService.albumArtUrl(item.artist ?? "", item.album ?? "")
     }
 
     Connections {
@@ -658,6 +659,7 @@ ApplicationWindow {
                     SettingsPage {
                         anchors.fill: parent
                         visible: window.currentPage === "settings"
+                        onUpdateSheetRequested: updateSheet.show()
                     }
 
                     // Device pages (device panel browse menu) — the Zune's content
@@ -687,6 +689,19 @@ ApplicationWindow {
                         anchors.fill: parent
                         visible: window.currentPage === "devicePlaylists"
                     }
+                }
+
+                // Asks once whether Zuuned may look for updates (official
+                // builds only). Bottom right of the content, clear of the
+                // toasts; the video player and photo viewer cover it.
+                UpdateConsentCard {
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.rightMargin: Theme.spaceLg
+                    anchors.bottomMargin: Theme.spaceHuge
+                    z: 10
+                    blocked: window.updatePromptsBlocked
+                    onNotification: message => toastHost.show(message)
                 }
             }
 
@@ -971,6 +986,68 @@ ApplicationWindow {
         }
     }
     SyncCompleteSheet { id: syncCompleteSheet }
+
+    // A newer Zuuned: the offer, the download and "restart to use it", plus
+    // the update notices. Nothing pops up over the splash or onboarding.
+    readonly property bool updatePromptsBlocked: showOnboarding || splashLoader.active
+    UpdateSheet {
+        id: updateSheet
+        blocked: window.updatePromptsBlocked
+        // Never restart in the middle of a transfer (see the quit guard).
+        deviceBusy: window.deviceWorkRunning
+        onNotification: message => toastHost.show(message)
+        onRestartRequested: window.close()
+    }
+
+    // Zune HD artists without their pictures: the review the device panel
+    // starts (SyncEngine.reviewHdArtistRepairs) opens here.
+    HdArtistRepairSheet {
+        id: hdRepairSheet
+        anchors.centerIn: parent
+        onSaved: (count, error) => {
+            if (error) toastHost.show(error)
+            else if (count > 0)
+                toastHost.show(count + (count === 1 ? " artist gets" : " artists get") + " pictures at the next sync")
+        }
+    }
+    Connections {
+        target: SyncEngine
+        function onHdRepairChanged() {
+            if (SyncEngine.hdRepairReviewState !== "" && !hdRepairSheet.opened) hdRepairSheet.open()
+        }
+    }
+
+    // Closing mid-transfer cuts the file off on the wire, and a half-written
+    // song can crash the Zune when it plays. Ask first; "stop sync and close"
+    // cancels the sync and closes once the device is free.
+    readonly property bool deviceWorkRunning: SyncEngine.isSyncing || DeviceService.deviceWorkActive
+    property bool closeWhenIdle: false
+    onClosing: close => {
+        if (!deviceWorkRunning) return
+        close.accepted = false
+        quitGuard.open()
+    }
+    onDeviceWorkRunningChanged: {
+        if (deviceWorkRunning) return
+        if (closeWhenIdle) Qt.callLater(window.close)
+        else if (quitGuard.opened) quitGuard.close()   // the work ended on its own
+    }
+    QuitGuardSheet {
+        id: quitGuard
+        anchors.centerIn: parent
+        syncing: SyncEngine.isSyncing
+        waiting: window.closeWhenIdle
+        onCloseWhenIdle: {
+            window.closeWhenIdle = true
+            if (SyncEngine.isSyncing) SyncEngine.cancelSync()
+            if (!window.deviceWorkRunning) Qt.callLater(window.close)
+        }
+        onKeepOpen: {
+            window.closeWhenIdle = false
+            // A restart into a new version waits for the next close.
+            UpdateService.cancelRestart()
+        }
+    }
 
     // A live drag needs a landing zone: reveal the device panel while
     // anything is being dragged (drags felt dead when it was closed).

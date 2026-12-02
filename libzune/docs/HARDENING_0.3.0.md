@@ -61,6 +61,7 @@ New verbs introduced by this spec:
 | `zune_set_chatter(level)` | set the minimum log level |
 | `zune_dossier(void)` | return the runtime library version string |
 | `zune_go_dark(void)` | process-wide teardown: wipe and free loaded MTPZ keys |
+| `zune_open_vault(dev)` / `zune_seal_vault(dev)` | open / close the trusted sync session (`0x9214`…`0x9215`) around a sync (added November 13) |
 
 Log level enum, also themed:
 
@@ -1311,3 +1312,129 @@ user (the `mtpz.c` conflict, the history rewrite, the Zuuned bugs).
   Both parsers also completed 60-second sanitizer fuzz runs without findings:
   1,429,132 ZMDB inputs and 76,300,588 MTP inputs. The API reference and TOC
   freshness checks pass.
+
+**Pavo pass, 2026-10-29 (`f5c851f`, Zune HD, agent-run).** The Zune HD
+(family Pavo, `0x06040001`; 16 GB with 2.86 GB free; 1,169 MTP objects; ZMDB
+HD v5 with 986 tracks, 41 photos, 60 albums, 32 artists, 1 playlist and 2
+photo albums) ran the full skill pass on the HD-artwork branch head, with
+Zuuned closed, before the AppImage built from it was tested. Every step ended
+with the exact 1,169-handle inventory, identical ZMDB counts and identical
+field digests in a fresh session (12 verifies).
+
+- Read 27/0; write 18/0; write2 9/0; write3 10/0; album 11/0; playlist 7/0;
+  T3.3 partial 3/0; T1.9 PNG refusal without ffmpeg and T3.4 photo folder
+  reuse pass; T1.6 three breaches pass; T3.5 errcheck 4/0; podcast and
+  audiobook tests pass; torture 20 of 20.
+- T3.6: an upload aborted at 1.5 s returned after 2.4 s and a download aborted
+  at 1.5 s after 2.8 s, both 0x201F; the session answered and the fresh
+  session matched the baseline.
+- T3.2: 400,002,655 bytes in 60.0 s (6.7 MB/s); peak RSS 26,804 KiB before,
+  27,700 KiB after.
+- Reconnect 6 of 6 with 1 OpenSession reset; 33 resets across the pass (the
+  HD's first OpenSession of each breach), all recovered.
+- Through Zuuned, packaged: the AppImage of app `9478e98` repaired a harness
+  test artist created without a catalog ID and synced a new two-song test
+  artist whose pictures came from its album cover, both delivered in one
+  session; the test albums were removed through its device pages and, after
+  an eject, the verify was exact. The AppImage of `7d4cc4b` then showed the
+  corrected repair hint. Details: Zuuned's
+  `docs/releases/TESTER_HD_ARTWORK_2026-10-29.md`.
+
+**Large-sync transport and ZMDB scaling, 2026-11-14 (software, agent-run).**
+A review of why syncs of 5,000+ songs fail found four defects in the
+transport and the ZMDB reader. Each fix has an ASan/UBSan regression that
+fails on the previous code; no device was used.
+
+- ZMDB capacities: both parsers allocated fixed arrays (10,000 tracks, 2,000
+  albums and artists, 5,000 photos, 1,000 videos, 100 photo albums) and
+  stopped there without an error, so a larger library came back shortened
+  and the app's device library, dedup and badges were wrong. Each array now
+  has room for every entry its descriptor lists. A descriptor listing more
+  than `ZMDB_MAX_ENTRIES` (the 64 MiB cap over 16 bytes, the least one real
+  item costs) fails the scan, and so does any failed allocation (album,
+  artist and photo-album arrays were optional before). Limits live in
+  `src/zmdb.h`. `tests/run-zmdb-capacity.sh`: 11 checks (12,345 tracks on a
+  Classic, 10,500 on an HD, both parsers, and the bound); 5 fail on the
+  previous code.
+- ZMDB header wait: the raw GetZMDB read gave the device 250 ms plus one 5 s
+  read for its header; a slow answer failed the scan and its late data stayed
+  in the pipe for the next transaction. Header reads now repeat while they
+  only run out of time, up to 60 s (`ZMDB_HEADER_WAIT_MS`); a read that fails
+  at once still ends it. Any failure after the request went out drains the
+  rest of the answer, to the response or until 2 s pass with nothing. Answers
+  to earlier transactions and zero-length packets ahead of the header are
+  skipped (16 at most); a refusal (for example busy, 0x2019) fails at once
+  with its code. The prompt path reads exactly as before.
+  `tests/run-zmdb-patience.sh`: 12 checks; 9 fail on the previous code. The
+  vault's PTP read of 0x9217 waited 10 s for its first data; it now gets the
+  same 60 s.
+- PTP late answers: a response or data container that arrived after its read
+  gave up was taken as the next transaction's answer (no transaction ID was
+  checked outside optional polling), and every answer after it was misread;
+  the upload engine's retry only cleared halts. Every DATA and RESPONSE
+  container is now matched to the transaction ID. Containers of other
+  transactions are skipped (SHOUT), a DATA one read to its declared end, at
+  most 16 per transaction; zero-length packets likewise. A foreign container
+  with an impossible code fails the transaction instead. Optional polling
+  keeps its strict framing, and CloseSession accepts any ID (libgphoto2 notes
+  devices that answer it with 0). Response reads use a 512-byte buffer so a
+  stray data packet is recognized. `tests/run-ptp-stale.sh`: 28 checks, among
+  them an upload whose SendObject answer comes after its 60 s wait: the
+  cleanup DeleteObject and the retry now read their own answers; 14 fail on
+  the previous code.
+  Review round (same day): only an ID among our own last 64 transactions
+  (`PTP_STALE_WINDOW`) counts as a late answer. ID 0, or one never sent, is
+  taken as this transaction's answer, as before, so a model that answers
+  some command that way keeps working (Windows captures show the Zune 30 and
+  HD echoing every ID; a Zune 80/120 has not been checked). During
+  OpenSession (transaction 0) any other ID is left over from an earlier
+  session and is skipped. Two more checks cover ID 0 and an unknown ID.
+- CleanDataStore (0x9108) after thousands of new objects had 10 s to answer.
+  It alone now waits up to 120 s, in 10 s reads that are logged; no
+  re-index duration has been measured on any model. The 60 s wait after a
+  data send is unchanged.
+- Unchanged on the wire: the same commands, data and reads on the prompt
+  path (the tests check read sizes and timeouts). Hardware gates still open:
+  the transaction-ID check assumes every model echoes the command's ID in its
+  data and responses (Pavo's optional polling already relies on it; Keel and
+  Draco are untested), and the long waits only matter on a device that is
+  actually slow.
+
+**Keel pass, 2026-12-01 (`49d2b2d`, Zune 30, agent-run).** A Zune 30 (family
+Keel, `0x00000001`; 127.8 GB with 93.9 GB free; 1,515 MTP objects; ZMDB
+Classic v2 with 1,146 tracks, 133 videos, 53 photos, 83 albums, 47 artists, 1
+playlist and 1 photo album) ran the full skill pass on the large-sync head,
+with Zuuned closed, as the Classic check before Zuuned 0.3.0. Every step
+ended with the exact 1,515-handle inventory, identical ZMDB counts and
+identical field digests in a fresh session (12 verifies).
+
+- Read 26/1 (80 of 83 albums return art: three store none, as on
+  2026-10-20); write 18/0; write2 9/0; write3 10/0; album 7/1 (no artist
+  objects on Keel, by design); playlist 7/0; T3.3 partial 3/0; T1.9 PNG
+  refusal without ffmpeg and T3.4 photo folder reuse pass; T1.6 three
+  breaches pass; T3.5 errcheck 4/0; podcast and audiobook tests pass;
+  torture 20 of 20.
+- T3.6: an upload aborted at 1.5 s returned after 4.2 s and a download aborted
+  at 1.5 s after 1.9 s, both 0x201F; the session answered and the fresh
+  session matched the baseline.
+- T3.2: 400,002,655 bytes in 41.4 s (9.7 MB/s, against 13.4 MB/s on
+  2026-10-20; the host was under heavy unrelated load); peak RSS 27,228 KiB
+  before, 28,124 KiB after.
+- Reconnect 6 of 6 with 1 OpenSession reset; 29 resets across the pass, all
+  recovered.
+- Transaction IDs (open item of the 2026-11-14 entry): no "answered as
+  transaction" or "skipped a late" line in the pass or in the two app syncs
+  below (about 6,000 sends and every album operation), so the Keel echoes the
+  command's transaction ID. Draco is still untested.
+- Through Zuuned (app `4f52bb4`, throwaway profile): 5,500 synthetic
+  `libzune-hardening` songs (275 artists, 550 albums, six songs without an
+  album tag), one made unreadable before the sync. 5,499 sent with 0 refused
+  in 30 minutes, the unreadable one marked failed while the sync went on; 556
+  albums in 3 minutes with 0 failed; ZMDB with 6,645 tracks read in 0.5 s at
+  the next connect. After the re-index every test song was on the Zune once,
+  in exactly one album, with its artist and album; five albums titled
+  "Greatest Hits" by five artists stayed apart. Zuuned `6230157` then dropped
+  its Classic title-only album match: two syncs of one title by artist A,
+  then artist B plus two more of A's songs, left A's album with its artist
+  and all five songs and gave B its own. Every test object was removed and
+  the verify was exact after each test.

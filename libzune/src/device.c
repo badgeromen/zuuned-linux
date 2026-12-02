@@ -5,6 +5,7 @@
  */
 
 #include "zune_internal.h"
+#include "hd/hd_artist_index.h"
 #include <gcrypt.h>
 
 /* ---- Thread-local error storage ---- */
@@ -301,6 +302,7 @@ void zune_sever(ZuneDevice *dev) {
         dev->usb.backend->close(&dev->usb);
 
     zune_free_folder_cache(dev);
+    artist_index_drop(dev);   /* frees the artist index */
     free(dev->name);
     free(dev->model);
     free(dev->serial);

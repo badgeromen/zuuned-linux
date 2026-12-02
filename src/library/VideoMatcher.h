@@ -7,6 +7,8 @@
 #include <QString>
 #include <QVector>
 
+#include <atomic>
+
 struct sqlite3;
 class TmdbClient;
 class FanartClient;
@@ -28,6 +30,11 @@ class VideoMatcher : public QObject {
 public:
     explicit VideoMatcher(const QString &dbPath, QObject *parent = nullptr);
     ~VideoMatcher() override;
+
+    // From any thread, before quitting this one: the batch in progress ends
+    // within one request and writes nothing more. A lookup cut short by
+    // quitting is not a failed lookup and must not delay the next one.
+    void requestStop() { m_stop = true; }
 
     // Walk season episode counts mapping an absolute episode number
     // ("One Piece - 1043" parses as S1E1043) to (season, episodeInSeason).
@@ -68,7 +75,13 @@ private:
                     int *written);
     SeriesResolution resolveSeries(const QString &seriesName,
                                    const QString &posterSource, bool *transient);
-    QVector<struct TmdbEpisode> seasonEpisodes(int showId, int season);
+    QVector<struct TmdbEpisode> seasonEpisodes(int showId, int season, bool *ok = nullptr);
+    // Local seasons TMDB does not list → the episodes of the best fitting
+    // episode group (EpisodeGroups.h). ok=false: a transient failure.
+    QHash<int, QVector<struct TmdbEpisode>> groupSeasons(
+        int showId, const QHash<int, int> &localSeasons, bool *ok);
+    // The series' local seasons: season (> 0) → highest episode number.
+    QHash<int, int> localSeasonSizes(const QString &series);
     QString downloadStill(const struct TmdbEpisode &ep, int showId, int season);
 
     // SQL (own side-connection, opened lazily on this thread)
@@ -81,6 +94,7 @@ private:
     void writeAttempt(qint64 id);
 
     QString m_dbPath;
+    std::atomic<bool> m_stop{false};
     sqlite3 *m_db = nullptr;
     TmdbClient *m_tmdb = nullptr;
     FanartClient *m_fanart = nullptr;
@@ -92,4 +106,6 @@ private:
     QHash<QString, SeriesResolution> m_seriesMemo;
     // "showId#season" → episodes
     QHash<QString, QVector<struct TmdbEpisode>> m_seasonMemo;
+    // "showId#local seasons" → groupSeasons() result (empty: none fits)
+    QHash<QString, QHash<int, QVector<struct TmdbEpisode>>> m_groupMemo;
 };

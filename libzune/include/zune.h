@@ -75,7 +75,7 @@ typedef struct {
     size_t gallery_count;          /* 0..6 separate images. */
     const char *biography;         /* Optional plain UTF-8, not HTML. */
     size_t biography_size;         /* 1..4096 if supplied, otherwise zero. */
-    unsigned duration_ms;         /* 1000..360000, network observation budget. */
+    unsigned duration_ms;         /* 1000..360000, network observation budget (held, see serve). */
 } ZuneHDArtConfig;
 
 typedef struct {
@@ -113,7 +113,12 @@ struct ZuneDevice;
  * Callback transactions have their own timeouts; duration bounds observation,
  * not arbitrary callback execution or full initialization. */
 typedef int (*ZuneHDArtReady)(struct ZuneDevice *, void *context);
-/* Progress is informational, synchronous and must not call device operations. */
+/* Progress is informational, synchronous and must not call device operations.
+ * Emitted before initialization, after a successful READY callback (even with
+ * zero requests), when request/ACK counts change, and at final return.
+ * ready_called means the callback was invoked, not that it succeeded; interpret
+ * final status/safe_to_continue separately. Copy snapshots before returning.
+ * Counts acknowledge HTTP responses, not rendering or persistent device cache. */
 typedef void (*ZuneHDArtProgress)(const ZuneHDArtResult *, void *context);
 
 /* Software-only full validation. Returns OK or INVALID, sets thread-local error.
@@ -133,8 +138,30 @@ ZUNE_API ZuneHDArtStatus zune_hd_art_serve(struct ZuneDevice *device,
     const ZuneHDArtConfig *config, ZuneHDArtReady ready, void *ready_context,
     ZuneHDArtProgress progress, void *progress_context, ZuneHDArtResult *result);
 
+/* As zune_hd_art_serve, also answering other artists' catalogs. In some
+ * sessions the HD refreshes artists it already has (alphabetically, with
+ * their catalog and earlier image IDs); a single-artist session answers
+ * those with 404. others[i] (0..63, each valid as for zune_hd_art_validate)
+ * are answered on request and reported in other_results[i]: OK when every
+ * image (and a supplied biography) was acknowledged, else the session's
+ * status or PARTIAL. Catalog GUIDs and image IDs must be unique across all
+ * configs (INVALID otherwise, before USB). Completion still depends on config
+ * alone; once another artist was asked for, the quiet period is 8 s, not 3 s.
+ * A busy stream open (OK with unexpected parameters, nothing served), or a
+ * stream whose network link is not up 30 s after it opened, is retried after
+ * 5, 10, 20 and 40 s by both functions. While the HD keeps requesting, the
+ * session stays open past duration_ms (20 s after its last request, at most
+ * three durations or 15 minutes). After a session ended by its deadline or
+ * without a link, the next one on the connection waits 10 s before opening. */
+ZUNE_API ZuneHDArtStatus zune_hd_art_serve_with(struct ZuneDevice *device,
+    const ZuneHDArtConfig *config, const ZuneHDArtConfig *others, size_t other_count,
+    ZuneHDArtReady ready, void *ready_context, ZuneHDArtProgress progress,
+    void *progress_context, ZuneHDArtResult *result, ZuneHDArtResult *other_results);
+
 /* Exact catalog binding: reuse one matching artist with the same GUID, or
  * create a fresh, fully tagged artist atomically when absence is established.
+ * Prefer the verified Artists association; use storage root only after its
+ * complete absence is established. Unreadable/ambiguous inventory is an error.
  * ASCII case/outer-space name matching matches ordinary forge behavior. Any
  * ambiguous same-name artist, GUID collision, existing zero/different GUID
  * yields IDENTITY_CONFLICT without writes. No retrofit, deletion or retry.
@@ -142,6 +169,154 @@ ZUNE_API ZuneHDArtStatus zune_hd_art_serve(struct ZuneDevice *device,
  * handle and transport_uncertain before deciding whether normal sync can resume. */
 ZUNE_API ZuneHDArtStatus zune_hd_art_ensure_artist(struct ZuneDevice *device,
     const char *artist_name, const char *catalog_guid, ZuneHDArtistResult *result);
+
+/* Stable, bounded identity evidence. Wire strings include their PTP count and
+ * terminal NUL; lengths count bytes. UINT128 fields retain device wire order.
+ * Serialize individual fields, not native struct padding, in durable journals. */
+#define ZUNE_HD_ART_SNAPSHOT_VERSION 1u
+#define ZUNE_HD_ART_STRING_MAX 511u
+#define ZUNE_HD_ART_SERIAL_MAX 256u
+typedef struct {
+    uint32_t version, handle, storage_id;
+    uint16_t format, name_len, filename_len;
+    uint8_t name_wire[ZUNE_HD_ART_STRING_MAX];
+    uint8_t filename_wire[ZUNE_HD_ART_STRING_MAX];
+    uint8_t persistent_id[16], da99[16], original_da97[16];
+    char serial[ZUNE_HD_ART_SERIAL_MAX];
+} ZuneHDArtistSnapshot;
+
+typedef struct {
+    int attempted, accepted;
+    uint16_t response;
+    int safe_to_continue, transport_uncertain;
+} ZuneHDReindexResult;
+
+/* Read-only complete artist lookup. OK with handle zero proves absence; it
+ * never creates an artist. Duplicate names or catalog collisions are refused.
+ * A found artist includes exact identity evidence and its existing DA97. May
+ * be called inside READY to revalidate without creating a missing artist. */
+ZUNE_API ZuneHDArtStatus zune_hd_art_inspect_artist(struct ZuneDevice *device,
+    const char *artist_name, ZuneHDArtistSnapshot *snapshot);
+
+/* Caller MUST durably journal the snapshot plus intended GUID BEFORE calling.
+ * Revalidate complete inventory and every snapshot identity field, then assign
+ * only zero DA97 once. Nonzero equal GUID is reused; other nonzero IDs are never
+ * overwritten. No delete, restore, create or retry. Retain the journal after
+ * any attempted write until confirmed; uncertainty requires reconnect.
+ * Enrollment does not itself deliver images or invalidate firmware caches. */
+ZUNE_API ZuneHDArtStatus zune_hd_art_enroll_artist(struct ZuneDevice *device,
+    const ZuneHDArtistSnapshot *snapshot, const char *catalog_guid,
+    ZuneHDArtistResult *result);
+
+/* One checked CleanDataStore (0x9108), outside a catalog session. Unlike legacy
+ * finalize this reports the actual response. No fallback operations or retry.
+ * safe_to_continue reports transport state, not cache invalidation or visible
+ * persistence. The device can require reconnect/reindex before requesting art. */
+ZUNE_API ZuneHDArtStatus zune_hd_art_reindex(struct ZuneDevice *device,
+    ZuneHDReindexResult *result);
+
+/* ---- HD artist replacement: a new catalog ID for an existing artist ----
+ * The HD fetches an artist's pictures only for an artist entry created with
+ * its catalog ID. Replacement creates a same-named entry with the new ID and
+ * points every album and song of the old entry at it; the firmware prunes the
+ * old, unreferenced entry itself (after a reconnect in the October 22 test).
+ * Nothing is deleted or uploaded and no catalog session is opened. */
+typedef struct {
+    uint32_t artist_handle;        /* The old artist entry. */
+    uint32_t albums, songs;        /* What the run will move. */
+} ZuneHDArtistPlanSummary;
+
+typedef struct {
+    uint32_t old_handle, new_handle;
+    uint32_t planned;              /* Albums and songs in the plan. */
+    uint32_t moved, already_moved; /* This run / an earlier run. */
+    int created;                   /* This run created the new entry. */
+    int write_attempted, transport_uncertain;
+    int complete;                  /* Every planned item reads the new entry. */
+    int old_present;               /* The old entry was still on the device. */
+} ZuneHDArtistReplaceResult;
+
+/* Read-only. Reads every object on the HD and returns a serialized plan
+ * (free with zune_hd_art_free_plan) for the uniquely named artist. Refuses,
+ * with no plan: an unreadable object, a duplicate name, a catalog ID already in
+ * use or already on the artist, an object stored inside the artist entry,
+ * anything but an album or MP3/WMA song referring to it, or no references.
+ * The caller MUST durably save the plan before the first run. */
+ZUNE_API ZuneHDArtStatus zune_hd_art_replace_plan(struct ZuneDevice *device,
+    const char *artist_name, const char *catalog_guid,
+    uint8_t **plan, size_t *plan_size, ZuneHDArtistPlanSummary *summary);
+ZUNE_API void zune_hd_art_free_plan(uint8_t *plan);
+
+/* Offline: validate a saved plan (CRC, version, bounds) and summarize it. */
+ZUNE_API ZuneHDArtStatus zune_hd_art_read_plan(const uint8_t *plan, size_t plan_size,
+    ZuneHDArtistPlanSummary *summary);
+
+/* Outside a catalog session, on the plan's Zune. Re-reads everything, then
+ * creates the new entry if absent (a same-named entry with the planned ID is
+ * reused) and moves each planned album/song still on the old entry, with
+ * readback. Before any write, every planned item must be unchanged (format,
+ * persistent ID, size, album song order) and point at the old or new entry,
+ * and no unplanned object may refer to either. A final scan proves every other
+ * object unchanged. Safe to repeat after any failure: it continues from what
+ * the device holds. IDENTITY_CONFLICT means the device no longer matches the
+ * plan; IO_ERROR with transport_uncertain needs a reconnect before the next
+ * run. complete with old_present means: reindex, reconnect and confirm the old
+ * entry is gone (run again, or zune_hd_art_list_artists) before serving the
+ * new catalog ID. */
+ZUNE_API ZuneHDArtStatus zune_hd_art_replace_run(struct ZuneDevice *device,
+    const uint8_t *plan, size_t plan_size, ZuneHDArtistReplaceResult *result);
+
+/* ---- many artists with one read of the HD ----
+ * Every artist on a Zune can need the repair at once, and one artist at a
+ * time reads the whole HD three times each. A batch reads it once to plan,
+ * and twice to run (once when nothing needs writing). */
+#define ZUNE_HD_ART_MESSAGE_MAX 512u
+
+/* One artist entry on the HD: its UTF-8 name and exact identity. */
+typedef struct {
+    char name[1024];
+    ZuneHDArtistSnapshot snapshot;      /* Catalog ID in original_da97. */
+} ZuneHDArtistEntry;
+
+/* Read-only. Every artist entry on the HD, in handle order; any unreadable
+ * entry fails the whole list. Free with zune_hd_art_free_artists. */
+ZUNE_API ZuneHDArtStatus zune_hd_art_list_artists(struct ZuneDevice *device,
+    ZuneHDArtistEntry **artists, size_t *count);
+ZUNE_API void zune_hd_art_free_artists(ZuneHDArtistEntry *artists);
+
+typedef struct {
+    ZuneHDArtStatus status;             /* OK: plan returned. */
+    char message[ZUNE_HD_ART_MESSAGE_MAX]; /* Why not, when status is not OK. */
+    ZuneHDArtistPlanSummary summary;
+    uint8_t *plan; size_t plan_size;    /* Free each with zune_hd_art_free_plan. */
+} ZuneHDArtistPlanOutcome;
+
+/* zune_hd_art_replace_plan for up to 4096 artists with one read of the HD.
+ * Each outcome stands alone: one artist's refusal never affects another's
+ * plan, and the same artist or catalog ID asked for twice is refused. Returns
+ * OK when every artist was planned, PARTIAL when some were refused, and
+ * IO_ERROR or CANCELLED, with no plans, when the HD could not be read. */
+ZUNE_API ZuneHDArtStatus zune_hd_art_replace_plan_many(struct ZuneDevice *device,
+    const char *const *artist_names, const char *const *catalog_guids, size_t count,
+    ZuneHDArtistPlanOutcome *outcomes);
+
+typedef struct {
+    ZuneHDArtStatus status;
+    char message[ZUNE_HD_ART_MESSAGE_MAX];
+    ZuneHDArtistReplaceResult result;
+} ZuneHDArtistReplaceOutcome;
+
+/* zune_hd_art_replace_run for up to 4096 saved plans, with one read of the HD
+ * before the writes and one after. A plan that no longer matches the HD, or
+ * two plans for the same artist, catalog ID or album, is refused before any
+ * write while the others run. The first failed write stops the batch: every
+ * unfinished artist reports IO_ERROR (CANCELLED when cancelled) and is
+ * finished by the next run; reconnect first when transport_uncertain is set.
+ * Returns OK when every repair is complete, PARTIAL when some were refused,
+ * otherwise IO_ERROR or CANCELLED. */
+ZUNE_API ZuneHDArtStatus zune_hd_art_replace_run_many(struct ZuneDevice *device,
+    const uint8_t *const *plans, const size_t *plan_sizes, size_t count,
+    ZuneHDArtistReplaceOutcome *outcomes);
 
 /* ---- Version ---- */
 
@@ -373,10 +548,33 @@ ZUNE_API int zune_rename_item(ZuneDeviceHandle dev, uint32_t item_id, const char
  *             a sync is accepted but not displayed.
  *   progress_before/after: PERCENTAGES (0-100) of overall batch
  *             progress, not work-unit counters.
- *   item_index: 1-based position in the batch. */
+ *   item_index: 1-based API position in the batch. HD serializes this as
+ *             zero-based, matching Windows HD captures; Classic retains its
+ *             working one-based wire behavior. A zero input stays zero.
+ *             For a terminal 100/100 notify, pass the final item's position.
+ * HD display acceptance is separate from a successful response. */
 ZUNE_API int zune_sync_notify(ZuneDeviceHandle dev, const char *name, uint32_t op_kind,
                      uint32_t item_index, uint32_t total_items,
                      uint32_t progress_before, uint32_t progress_after);
+
+/* ---- Sync session (the "vault") ----
+ * Windows opens a trusted sync session before every sync and closes it after
+ * the last transfer. Zune HD only; other models return ZUNE_OK and nothing is
+ * sent. Call these on the thread that owns the device, never inside an HD
+ * artwork session. */
+
+/* Open the sync session before a sync's first notification: reads 0xD217
+ * twice and the ZMDB, then reopens the secure session (a fresh 0x9214).
+ * Returns ZUNE_OK, or ZUNE_BLOWN (unauthenticated, busy or closing
+ * connection, or a failed reopen, after which writes may fail until the next
+ * breach). Opening an open vault reopens it. */
+ZUNE_API int zune_open_vault(ZuneDeviceHandle dev);
+
+/* Close the sync session after a sync's last write (0x922F, then 0x9215).
+ * The HD then refuses writes (AccessDenied 0x200F) until zune_open_vault or a
+ * new breach. ZUNE_OK and nothing sent when no vault is open; ZUNE_BLOWN when
+ * the device refuses or the wire fails. */
+ZUNE_API int zune_seal_vault(ZuneDeviceHandle dev);
 
 /* ---- Diagnostics ----
  * Existence + size probe (GetObjectInfo) for auditing ZMDB rows against
@@ -640,6 +838,28 @@ ZUNE_API int zune_get_albums_checked(struct ZuneDevice *device,
 
 ZUNE_API void zune_free_albums(ZuneAlbumObject *albums, int count);
 
+/* Read-only: music tracks (MP3/WMA) that no real album object references, as a
+ * sync that stops between its uploads and its album step leaves them. The Zune
+ * HD files such songs under its own "Unknown Album" (an album object whose
+ * GetObjectInfo it refuses); its references do not count, and those songs then
+ * report "Unknown Album"/"Unknown Artist", so their real album must come from
+ * the caller's records. Strict: the album references must read completely and
+ * every album object must answer, otherwise ZUNE_BLOWN with no rows. A track
+ * whose own metadata cannot be read is left out and logged. artist and album
+ * are the track's own Artist and AlbumName properties; empty ones are "".
+ * Podcast episodes and audiobook parts are never included. disc_number and the
+ * ZMDB state fields stay zero. Caller frees with zune_free_tracks; an empty
+ * result returns ZUNE_OK with *tracks NULL. */
+ZUNE_API int zune_get_orphan_tracks(struct ZuneDevice *device,
+                           ZuneTrack **tracks, int *count);
+
+/* Set an existing track's Genre and Track number (SetObjectPropValue). A NULL
+ * or empty genre and a zero tracknumber are left unchanged. Restores what the
+ * HD's re-index resets for songs it filed under its own album. Returns
+ * ZUNE_OK once every requested property was set. */
+ZUNE_API int zune_rewire_track(struct ZuneDevice *device, uint32_t item_id,
+                      const char *genre, uint16_t tracknumber);
+
 /* ---- Podcasts (experimental; Keel audio/art confirmed; HD acceptance pending) ---- */
 
 /* Mutation failed, but deletion of its newly created object was confirmed.
@@ -882,7 +1102,7 @@ ZUNE_API int zune_finalize(ZuneDeviceHandle dev);
 /* ---- Utility ---- */
 
 /* Parse video filename for TV series metadata.
- * Detects S01E05, "Episode XX", trailing numbers, etc.
+ * Detects S01E05 (also "S01 E05", "S01.E05"), "Episode XX", " - 05 - ", etc.
  * Returns 0 if no pattern detected (it's a movie). */
 ZUNE_API int zune_decode_filename(const char *filepath,
                                char **out_series, int *out_season,

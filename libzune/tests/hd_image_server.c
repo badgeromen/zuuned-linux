@@ -980,7 +980,77 @@ static void concurrent_capacity_test(void) {
   CHECK(s.capacity_refused==3 && s.distinct_assets_completed==8);
 }
 
+/* Several artists on one transport: each request is answered by the catalog
+ * owning its exact ID, and only that catalog is credited. */
+static uint8_t other_jpeg[1804];
+static const char *other_guid = "fedcba98-7654-3210-fedc-ba9876543210";
+static void table_init(HdImageServer *s, HdImageServer *o, HdImageServer **items) {
+  init(s);
+  CHECK(!hd_image_server_set_artist(s, "Root Artist"));
+  memset(other_jpeg, 0x51, sizeof(other_jpeg));
+  other_jpeg[0] = 255; other_jpeg[1] = 216;
+  other_jpeg[sizeof(other_jpeg) - 2] = 255; other_jpeg[sizeof(other_jpeg) - 1] = 217;
+  CHECK(!hd_image_server_init(o, 0xc0a83764, other_guid, other_jpeg,
+                              sizeof(other_jpeg), emit, NULL));
+  CHECK(!hd_image_server_set_artist(o, "Other Artist"));
+  items[0] = s; items[1] = o;
+  CHECK(!hd_image_server_bind_catalogs(s, items, 2));
+}
+static void catalog_table_test(void) {
+  static HdImageServer s, o, dup;
+  HdImageServer *items[3];
+  uint8_t response[8192];
+  char target[256];
+  /* Another artist's background: that catalog answers and is credited. */
+  table_init(&s, &o, items);
+  snprintf(target, sizeof(target),
+           "/v3.0/en-US/music/artist/%s/deviceBackgroundImage?width=480", other_guid);
+  size_t n = collect_response(&s, target, "catalog.zune.net", response);
+  CHECK(!memcmp(response, "HTTP/1.1 200 OK", 15));
+  CHECK(n >= sizeof(other_jpeg) && !memcmp(response + n - sizeof(other_jpeg), other_jpeg, sizeof(other_jpeg)));
+  CHECK(o.image_completed == 1 && o.background_completed == 1 && o.catalog_requests == 1);
+  CHECK(o.distinct_assets_completed == 1 && o.asset_requests[o.background_index] == 1);
+  CHECK(!s.image_completed && !s.background_completed && !s.catalog_requests && s.requests == 1);
+  CHECK(s.flow[0].catalog == &o && !o.requests);
+  /* The root's own background stays the root's. */
+  table_init(&s, &o, items);
+  snprintf(target, sizeof(target),
+           "/v3.0/en-US/music/artist/%s/deviceBackgroundImage?width=480", guid);
+  n = collect_response(&s, target, "catalog.zune.net", response);
+  CHECK(!memcmp(response, "HTTP/1.1 200 OK", 15) && !memcmp(response + n - sizeof(jpeg), jpeg, sizeof(jpeg)));
+  CHECK(s.image_completed == 1 && s.catalog_requests == 1 && !o.image_completed && !o.catalog_requests);
+  /* Another artist's catalog entry carries that artist's name. */
+  table_init(&s, &o, items);
+  snprintf(target, sizeof(target), "/v3.0/en-US/music/artist/%s", other_guid);
+  collect_response(&s, target, "catalog.zune.net", response);
+  CHECK(!memcmp(response, "HTTP/1.1 200 OK", 15) && strstr((char *)response, "Other Artist")
+        && !strstr((char *)response, "Root Artist") && o.catalog_requests == 1);
+  /* An unknown artist is still a 404 that credits no catalog. */
+  table_init(&s, &o, items);
+  collect_response(&s, "/v3.0/en-US/music/artist/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                   "catalog.zune.net", response);
+  CHECK(!memcmp(response, "HTTP/1.1 404", 12) && !s.catalog_requests && !o.catalog_requests);
+  CHECK(s.requests == 1 && !s.image_completed && !o.image_completed);
+  /* The table refuses shared catalog or image IDs and a wrong shape. */
+  init(&s);
+  CHECK(!hd_image_server_init(&dup, 0xc0a83764, guid, other_jpeg, sizeof(other_jpeg), emit, NULL));
+  items[0] = &s; items[1] = &dup;
+  CHECK(hd_image_server_bind_catalogs(&s, items, 2) == -1);
+  init(&s);
+  CHECK(!hd_image_server_init(&dup, 0xc0a83764, other_guid, other_jpeg, sizeof(other_jpeg), emit, NULL));
+  memcpy(dup.assets[0].guid, s.assets[0].guid, 37);
+  items[1] = &dup;
+  CHECK(hd_image_server_bind_catalogs(&s, items, 2) == -1);
+  CHECK(!hd_image_server_init(&dup, 0xc0a83764, other_guid, other_jpeg, sizeof(other_jpeg), emit, NULL));
+  CHECK(hd_image_server_bind_catalogs(&s, items, 0) == -1);
+  items[0] = &dup; items[1] = &s;
+  CHECK(hd_image_server_bind_catalogs(&s, items, 2) == -1);
+  items[0] = &s; items[1] = &dup;
+  CHECK(!hd_image_server_bind_catalogs(&s, items, 2) && s.catalog_count == 2);
+  CHECK(hd_image_server_bind_catalogs(&s, items, 2) == -1);
+}
 int main(void) {
+  catalog_table_test();
   biography_test();
   concurrent_capacity_test();
   multi_asset_test();

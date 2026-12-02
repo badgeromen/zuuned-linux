@@ -16,9 +16,3 @@ libzune.pc
 
 # macOS Finder metadata
 .DS_Store
-
-# Private authentication inputs supplied only to trusted builds.
-/src/mtpz_keys.h
-.mtpz-data
-*.pem
-*.key

@@ -575,6 +575,8 @@ int main(int argc, char **argv) {
         if (mode == "success") {
             check(!e.isSyncing() && e.lastSync().value("podcastsRemoved").toInt() == 2 && summaryRemoved == 2 && d->podcastEpisodesList().isEmpty(),
                   "confirmed cleanup completion records removed count and prunes device rows");
+            check(e.lastSync().value("serial").toString() == "cleanup-fixture",
+                  "last sync names the Zune it ran on, so another Zune's panel never shows it");
             check(removalCount() == 2 && removalStatus(101) == "removed" && removalStatus(102) == "removed"
                   && e.lastSync().value("podcasts").toInt() == 0 && e.lastSync().value("tracks").toInt() == 0,
                   "completed action rows remain reviewable without increasing upload summary counts");

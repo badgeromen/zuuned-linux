@@ -32,22 +32,51 @@ Item {
     // backlog ballooned memory until the OOM killer took the box down
     // (E5 scale pass, 2026-09-02).
     property var allTracks: []
+    // The local library's native model (LibraryService.tracks): Songs,
+    // detail pages and lookups run in C++ (SongListModel, LocalTrackModel)
+    // and allTracks stays empty. A whole-library JavaScript copy, sorted
+    // with localeCompare on every change and keystroke, froze the window
+    // for seconds at 100,000 songs (2026-11-15). The Zune's library and
+    // test stand-ins keep the JavaScript path below.
+    readonly property bool nativeLocal: !deviceSource && !!source.tracks
+                                        && source.tracks.indexed === true
 
     Connections {
         target: root.source.tracks
-        function onModelReset() { rebuildTimer.restart() }
-        function onRowsInserted() { rebuildTimer.restart() }
-        function onRowsRemoved() { rebuildTimer.restart() }
-        function onDataChanged() { rebuildTimer.restart() }
+        function onModelReset() { root.scheduleRebuild() }
+        function onRowsInserted() { root.scheduleRebuild() }
+        function onRowsRemoved() { root.scheduleRebuild() }
+        function onDataChanged() { root.scheduleRebuild() }
+    }
+    // While a sync adds songs faster than once a second, restarting the timer
+    // would hold the snapshot back until the sync pauses: start it only when
+    // it is idle. Otherwise a short debounce.
+    function scheduleRebuild() {
+        if (root.deviceSource && SyncEngine.isSyncing) {
+            if (!rebuildTimer.running) rebuildTimer.start()
+        } else {
+            rebuildTimer.restart()
+        }
     }
     Timer {
         id: rebuildTimer
-        interval: 50
+        // A sync adds device songs one at a time; a snapshot a second is
+        // plenty while it runs (each copies the whole device library).
+        interval: root.deviceSource && SyncEngine.isSyncing ? 1000 : 50
         onTriggered: root.rebuildSnapshot()
     }
+    // The device page snapshots only while shown; a hidden one catches up
+    // when it opens.
+    property bool snapshotStale: false
     function rebuildSnapshot() {
-        allTracks = root.source.tracks.rowsSnapshot()
+        if (root.deviceSource && !root.visible) {
+            snapshotStale = true
+            return
+        }
+        snapshotStale = false
+        allTracks = root.nativeLocal ? [] : root.source.tracks.rowsSnapshot()
     }
+    onVisibleChanged: if (visible && snapshotStale) rebuildSnapshot()
     Component.onCompleted: {
         rebuildSnapshot()
         // Album → Add to Playlist ▸ (library side; submenus can't hide
@@ -144,14 +173,14 @@ Item {
                              || (e.subtitle || "").toLowerCase().includes(t))
     }
 
-    readonly property var artistRows: filterNamed(
-        deviceSource ? computeArtists(allTracks) : source.artistsList,
-        navStack.length === 0 ? searchText : "")
-    readonly property var albumRows: filterNamed(
-        deviceSource ? computeAlbums(allTracks) : source.albumsList,
-        navStack.length === 0 ? searchText : "")
-    readonly property var genreRows: filterNamed(source.genresList,
-        navStack.length === 0 ? searchText : "")
+    // Each source list converts to JavaScript once per library change, not
+    // once per keystroke.
+    readonly property var allArtists: deviceSource ? computeArtists(allTracks) : source.artistsList
+    readonly property var allAlbums: deviceSource ? computeAlbums(allTracks) : source.albumsList
+    readonly property var allGenres: source.genresList
+    readonly property var artistRows: filterNamed(allArtists, navStack.length === 0 ? searchText : "")
+    readonly property var albumRows: filterNamed(allAlbums, navStack.length === 0 ? searchText : "")
+    readonly property var genreRows: filterNamed(allGenres, navStack.length === 0 ? searchText : "")
 
     // ── Songs pivot: search + sortable columns ──
     property string sortField: "title"
@@ -175,9 +204,37 @@ Item {
         return out
     }
 
-    readonly property var songsRows: computeSongs(allTracks, navStack.length === 0 ? searchText : "", sortField, sortAscending)
-    readonly property var displayedSongs: applyLetter(songsRows,
-        sortField === "duration" ? "title" : sortField)
+    readonly property var songsRows: nativeLocal ? []
+        : computeSongs(allTracks, navStack.length === 0 ? searchText : "", sortField, sortAscending)
+    readonly property var displayedSongs: nativeLocal ? []
+        : applyLetter(songsRows, sortField === "duration" ? "title" : sortField)
+    SongListModel {
+        id: localSongs
+        source: root.nativeLocal ? root.source.tracks : null
+        Binding on search {
+            value: root.navStack.length === 0 ? root.searchText : ""
+            when: songsList.visible
+            restoreMode: Binding.RestoreNone
+        }
+        sortField: root.sortField
+        sortAscending: root.sortAscending
+        letter: root.letterFilter
+    }
+    // The Songs list's rows to play from, and its letters (JavaScript path).
+    function shownSongs() { return nativeLocal ? localSongs.items() : displayedSongs }
+    readonly property var jsLetters: {
+        if (nativeLocal) return []
+        const key = sortField === "duration" ? "title" : sortField
+        const out = {}
+        for (const r of songsRows) {
+            const v = (r[key] || "")
+            if (v.length > 0) {
+                const c = v.charAt(0).toLowerCase()
+                out[/[a-z]/.test(c) ? c : "#"] = true
+            }
+        }
+        return Object.keys(out)
+    }
 
     // ── Detail data ──
     function artistKeyOf(t) {
@@ -185,7 +242,8 @@ Item {
     }
 
     function tracksByGenre(name, q) {
-        let out = allTracks.filter(t => (t.genre || "") === name)
+        let out = root.nativeLocal ? root.source.tracks.genreRows(name)
+                                   : allTracks.filter(t => (t.genre || "") === name)
         if (q && q.length > 0) {
             const s = q.toLowerCase()
             out = out.filter(r => r.title.toLowerCase().includes(s)
@@ -198,7 +256,7 @@ Item {
             || MusicIdentity.compareAlbumTracks(a, b))
     }
     function tracksByArtist(name, q) {
-        let out = allTracks.filter(t =>
+        let out = root.nativeLocal ? root.source.tracks.artistRows(name) : allTracks.filter(t =>
             root.artistKeyOf(t) === name || t.artist === name)
         if (q && q.length > 0) {
             const s = q.toLowerCase()
@@ -229,7 +287,8 @@ Item {
     }
 
     function tracksInAlbum(album, q) {
-        let out = allTracks.filter(t => MusicIdentity.matches(t, album))
+        let out = root.nativeLocal ? root.source.tracks.albumRows(album.name, album.artist)
+                                   : allTracks.filter(t => MusicIdentity.matches(t, album))
         if (q && q.length > 0) {
             const s = q.toLowerCase()
             out = out.filter(r => r.title.toLowerCase().includes(s)
@@ -259,25 +318,38 @@ Item {
             return
         PlayerService.setQueue(toQueueItems(list), Math.max(0, index))
     }
+    // Local tracks by album (MusicIdentity.key of each track's album), in
+    // library order: an album card checks its own songs, not the library.
+    readonly property var tracksByAlbum: {
+        const out = {}
+        if (root.deviceSource)
+            return out
+        for (const t of allTracks) {
+            const k = MusicIdentity.key(MusicIdentity.fromTrack(t))
+            if (out[k]) out[k].push(t)
+            else out[k] = [t]
+        }
+        return out
+    }
     // Every track of the album present on the connected device?
     function albumFullyOnDevice(album) {
-        if (root.deviceSource || !DeviceService.connected)
+        if (root.deviceSource || !DeviceService.connected || !album)
             return false
         void DeviceService.musicIdentityRevision
         void LibraryService.localTrackIdentityRevision
-        let found = 0
-        for (const t of allTracks) {
-            if (!MusicIdentity.matches(t, album))
-                continue
+        const tracks = root.nativeLocal ? root.source.tracks.albumRows(album.name, album.artist)
+                                        : root.tracksByAlbum[MusicIdentity.key(album)] || []
+        for (const t of tracks) {
             if (!DeviceService.hasDeviceTrack(t, LibraryService.musicIdentityPeers(t)))
                 return false
-            found++
         }
-        return found > 0
+        return tracks.length > 0
     }
 
     // Up to 4 distinct albums for a genre — the mac's 2x2 mosaic refs
     function genreAlbumRefs(genreName) {
+        if (root.nativeLocal)
+            return root.source.tracks.genreAlbumRefs(genreName, 4)
         const seen = {}
         const out = []
         for (const t of allTracks) {
@@ -307,6 +379,7 @@ Item {
                  trackNumber: t.trackNumber || 0,
                  discNumber: t.discNumber || 0, year: t.year || 0,
                  durationMs: t.durationMs || 0,
+                 filesize: t.filesize || 0,   // the library's size: no stat when queued
                  libraryId: t.libraryId !== undefined ? t.libraryId : -1 }
     }
 
@@ -478,7 +551,8 @@ Item {
                         onClicked: {
                             if (!DeviceService.connected) return
                             const res = SyncEngine.addTracks(
-                                root.allTracks.map(t => root.syncItemOf(t)))
+                                (root.nativeLocal ? root.source.tracks.rowsSnapshot() : root.allTracks)
+                                    .map(t => root.syncItemOf(t)))
                             toastHost.show("queued " + res.added + " tracks"
                                 + (res.duplicates > 0
                                    ? " · " + res.duplicates + " already queued or on the zune"
@@ -543,19 +617,7 @@ Item {
                 anchors.bottomMargin: Theme.spaceXl
                 z: 5
                 visible: root.drill === null && pivots.current === "Songs"
-                available: {
-                    const key = root.sortField === "duration"
-                              ? "title" : root.sortField
-                    const out = {}
-                    for (const r of root.songsRows) {
-                        const v = (r[key] || "")
-                        if (v.length > 0) {
-                            const c = v.charAt(0).toLowerCase()
-                            out[/[a-z]/.test(c) ? c : "#"] = true
-                        }
-                    }
-                    return Object.keys(out)
-                }
+                available: root.nativeLocal ? localSongs.availableLetters : root.jsLetters
                 activeLetter: root.letterFilter
                 onJump: letter => root.letterFilter = letter
             }
@@ -579,7 +641,14 @@ Item {
                     // circle = cell − 20; card adds its 44px caption
                     cellHeightFor: (w) => (w - 20) + 44
                     nameOf: (r) => r.name ?? ""
-                    rows: root.artistRows
+                    // Only the tab on screen follows the search (2026-12-01,
+                    // library scale): every hidden gallery rebuilt its cards
+                    // on each keystroke. A hidden one catches up when shown.
+                    Binding on rows {
+                        value: root.artistRows
+                        when: artistsGallery.visible
+                        restoreMode: Binding.RestoreNone
+                    }
 
                     cardDelegate: ArtistCard {
                         required property var modelData
@@ -589,9 +658,9 @@ Item {
                         count: modelData.count
                         artItemId: modelData.artItemId || 0
                         localArt: !root.deviceSource
-                        photoUrl: LibraryService.artistImages[modelData.name.toLowerCase()] ?? ""
+                        photoUrl: (void LibraryService.artistImagesRevision, LibraryService.artistImageUrl(modelData.name))
                         artworkDiscovery: root.deviceSource ? ({})
-                            : (LibraryService.artistArtworkStatus || ({}))[modelData.name.toLowerCase()] || ({})
+                            : (void LibraryService.artworkStatusRevision, LibraryService.artistArtworkState(modelData.name))
                         Component.onCompleted: LibraryService.requestArtistImage(modelData.name)
                         onModelDataChanged: LibraryService.requestArtistImage(modelData.name)
                         onSelected: root.pushDrill({ kind: "artist", name: modelData.name })
@@ -612,7 +681,11 @@ Item {
                     anchorX: root.pageSpineX
                     cellHeightFor: (w) => w + 42
                     nameOf: (r) => r.name ?? ""
-                    rows: root.albumRows
+                    Binding on rows {
+                        value: root.albumRows
+                        when: albumsGallery.visible
+                        restoreMode: Binding.RestoreNone
+                    }
 
                     cardDelegate: AlbumCard {
                         required property var modelData
@@ -627,7 +700,7 @@ Item {
                         artAlbum: modelData.artAlbum || modelData.name
                         artFilepath: modelData.firstTrackPath || ""
                         artworkDiscovery: root.deviceSource ? ({})
-                            : (LibraryService.albumArtworkStatus || ({}))[LibraryService.artKey(artArtist, artAlbum)] || ({})
+                            : (void LibraryService.artworkStatusRevision, LibraryService.albumArtworkState(artArtist, artAlbum))
                         onSelected: root.openAlbum(MusicIdentity.fromAlbum(modelData))
                         onContextRequested: root.openAlbumMenu(MusicIdentity.fromAlbum(modelData))
                         // Contract tile anatomy (UX-1)
@@ -691,7 +764,7 @@ Item {
                                              + (Theme.spaceXxxl - Theme.spaceXl) * 2
                         Layout.alignment: Qt.AlignLeft
                         clip: true
-                        model: root.displayedSongs
+                        model: root.nativeLocal ? localSongs : root.displayedSongs
                         boundsBehavior: Flickable.StopAtBounds
                         // Scrollbar at the PAGE edge, same x as every
                         // other section's (a bar that jumps between
@@ -727,7 +800,7 @@ Item {
                             artistLink: true
                             albumLink: true
                             onEditRequested: editSheet.openFor(modelData)
-                            onPlayed: root.playFromList(root.displayedSongs, index)
+                            onPlayed: root.playFromList(root.shownSongs(), index)
                             onArtistTapped: root.pushDrill({ kind: "artist", name: root.artistKeyOf(modelData) })
                             onAlbumTapped: root.openAlbum(MusicIdentity.fromTrack(modelData))
                         }
@@ -744,7 +817,11 @@ Item {
                     anchorX: root.pageSpineX
                     cellHeightFor: (w) => w + 42
                     nameOf: (r) => r.name ?? ""
-                    rows: root.genreRows
+                    Binding on rows {
+                        value: root.genreRows
+                        when: genresGallery.visible
+                        restoreMode: Binding.RestoreNone
+                    }
 
                     cardDelegate: GenreTile {
                         required property var modelData
@@ -767,12 +844,11 @@ Item {
                                 : members.map(t => root.syncItemOf(t))
                         }
                         artUrls: {
-                            void LibraryService.artPaths  // re-evaluate on artChanged
+                            void LibraryService.artRevision  // re-evaluate on artChanged
                             return root.genreAlbumRefs(modelData.name).map(e =>
                                 root.deviceSource
                                     ? (DeviceService.artPaths[String(e.itemId)] ?? "")
-                                    : (LibraryService.artPaths[
-                                          LibraryService.artKey(e.artist, e.album)] ?? ""))
+                                    : LibraryService.albumArtUrl(e.artist, e.album))
                                 .filter(u => u !== "")
                         }
                         Component.onCompleted: {
@@ -930,7 +1006,7 @@ Item {
                                     // albums (the void read keeps this
                                     // live as art caches fill in).
                                     readonly property var artUrls: {
-                                        void LibraryService.artPaths
+                                        void LibraryService.artRevision
                                         const rows = LibraryService
                                             .playlistTracks(tapeTile.modelData.id)
                                         const seen = ({})
@@ -943,7 +1019,7 @@ Item {
                                             if (seen[key])
                                                 continue
                                             seen[key] = true
-                                            const u = LibraryService.artPaths[key] ?? ""
+                                            const u = LibraryService.artUrlForKey(key)
                                             if (u !== "")
                                                 urls.push(u)
                                         }
@@ -1087,6 +1163,7 @@ Item {
                                                 trackNumber: t.trackNumber || 0,
                                                 discNumber: t.discNumber || 0, year: t.year || 0,
                                                 durationMs: t.durationMs || 0,
+                                                filesize: t.filesize || 0,
                                                 libraryId: t.id
                                             }))
 
@@ -1206,14 +1283,13 @@ Item {
                     tracks: root.drill
                         ? root.tracksByGenre(root.drill.name, root.searchText) : []
                     artUrls: {
-                        void LibraryService.artPaths
+                        void LibraryService.artRevision
                         void DeviceService.artPaths
                         return root.drill === null ? []
                             : root.genreAlbumRefs(root.drill.name).map(e =>
                                 root.deviceSource
                                     ? (DeviceService.artPaths[String(e.itemId)] ?? "")
-                                    : (LibraryService.artPaths[
-                                          LibraryService.artKey(e.artist, e.album)] ?? ""))
+                                    : LibraryService.albumArtUrl(e.artist, e.album))
                                 .filter(u => u !== "")
                     }
                     localArt: !root.deviceSource
@@ -1369,7 +1445,7 @@ Item {
             albumartist: t.albumartist || t.artist, album: t.album, genre: "",
             trackNumber: t.trackNumber || 0,
             discNumber: t.discNumber || 0, year: t.year || 0,
-            durationMs: t.durationMs || 0, libraryId: t.id
+            durationMs: t.durationMs || 0, filesize: t.filesize || 0, libraryId: t.id
         })))
         toastHost.show(res.playlistQueued
             ? "queued '" + name + "' + " + res.added + " tracks"
@@ -1428,7 +1504,7 @@ Item {
         const members = root.tracksByGenre(name, "")
         if (!members.length) return
         const art = root.genreAlbumRefs(name).map(e =>
-            LibraryService.artPaths[LibraryService.artKey(e.artist, e.album)] || "")
+            LibraryService.albumArtUrl(e.artist, e.album))
             .filter(u => u !== "")
         musicCustomize.openFor({kind: "genre", name: name, title: name,
             count: members.length, artUrls: art,
@@ -1448,7 +1524,7 @@ Item {
         const seen = ({})
         for (const track of LibraryService.playlistTracks(id)) {
             const key = LibraryService.artKey(MusicIdentity.owner(track), track.album || "")
-            const url = LibraryService.artPaths[key] || ""
+            const url = LibraryService.artUrlForKey(key)
             if (url && !seen[url]) {
                 seen[url] = true
                 urls.push(url)
@@ -1475,8 +1551,7 @@ Item {
         musicCustomize.openFor({ kind: "album", title: first.album || album.name,
             album: first.album || "", artist: MusicIdentity.owner(first),
             year: first.year || "", genre: first.genre || "",
-            poster: LibraryService.artPaths[LibraryService.artKey(
-                MusicIdentity.owner(first), first.album || "")] || "" })
+            poster: LibraryService.albumArtUrl(MusicIdentity.owner(first), first.album || "") })
     }
     ZuneMenu {
         id: albumCtxMenu
@@ -1538,8 +1613,7 @@ Item {
                     kind: "artist",
                     name: artistCtxMenu.artistName,
                     title: artistCtxMenu.artistName,
-                    poster: LibraryService.artistImages[
-                        artistCtxMenu.artistName.toLowerCase()] ?? ""
+                    poster: LibraryService.artistImageUrl(artistCtxMenu.artistName)
                 })
             }
         }
@@ -1586,7 +1660,8 @@ Item {
                             name: before.album || before.title,
                             artist: before.artist || "Unknown Artist" }))
                         return Object.assign({ kind: "album" }, MusicIdentity.fromTrack(
-                            root.allTracks.find(t => t.libraryId === root.customizeAnchorId)
+                            (root.nativeLocal ? root.source.tracks.rowById(root.customizeAnchorId)
+                             : root.allTracks.find(t => t.libraryId === root.customizeAnchorId))
                             || {album: title, albumartist: identityFields.albumartist.trim()}))
                     if (kind === "artist") {
                         const oldName = String(before.name || before.title).toLowerCase()

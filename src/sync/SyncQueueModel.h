@@ -2,6 +2,7 @@
 
 #include <QAbstractListModel>
 #include <QString>
+#include <QHash>
 #include <QVector>
 #include <QtQml/qqmlregistration.h>
 
@@ -84,11 +85,15 @@ public:
 
     using QAbstractListModel::QAbstractListModel;
 
+    // While a batch defers its new rows, views see only the rows already
+    // announced; endBatch announces the rest in one insert (or one reset).
     int rowCount(const QModelIndex &parent = {}) const override {
-        return parent.isValid() ? 0 : m_entries.size();
+        if (parent.isValid()) return 0;
+        return m_viewRows >= 0 ? m_viewRows : int(m_entries.size());
     }
     QVariant data(const QModelIndex &index, int role) const override;
-    QHash<int, QByteArray> roleNames() const override;
+    QHash<int, QByteArray> roleNames() const override { return queueRoleNames(); }
+    static QHash<int, QByteArray> queueRoleNames();
 
     int count() const { return m_entries.size(); }
     double pendingEstimatedBytes() const;
@@ -141,23 +146,59 @@ public:
                    const QString &note = QString());
     void updateSpokenPayload(const QString &entryId, const QVariantMap &payload, qint64 estimatedBytes);
     void setProgress(const QString &entryId, double frac);
+    // Display-only artist completion: uploaded audio stays verified for dedup
+    // and recovery. Never persist/re-arm it merely because artwork is pending.
+    void setArtistCompletion(const QString &entryId, const QString &note, bool warning = false);
+    void settleArtistCompletions(bool success);
+    void clearArtistCompletions();
+    int pendingArtistCount() const;
+
 
     // Collapsible groups for the queue panel: one summary per group in
     // queue order — {key, kind: "series"|"album"|"single", title,
-    // subtitle, count, doneCount, failedCount, firstEntryId, posterPath,
+    // subtitle, count, doneCount, failedCount, notSentCount (failed rows
+    // left unsent when sending stopped early), firstEntryId, posterPath,
     // artist, album, filepath, entryIds}. Entries insert ADJACENT to
     // their group (see add*), so groups are always contiguous and the
     // first member can render the header.
     Q_INVOKABLE QVariantList groupSummary() const;
+    // One group's summary (same fields as groupSummary, without entryIds),
+    // read in O(group size). Empty when no entry has that key.
+    Q_INVOKABLE QVariantMap groupInfo(const QString &groupKey) const;
     // Remove a whole group (header ✕).
     Q_INVOKABLE void removeGroup(const QString &groupKey);
     static QString groupKeyFor(const SyncQueueEntry &e);
 
+    // Row accessors for the queue panel's display model. Rows are the
+    // model's own (announced) rows, 0 <= row < rowCount().
+    const SyncQueueEntry &entryAt(int row) const { return m_entries[row]; }
+    const QString &groupKeyAt(int row) const { return m_rowKeys[row]; }
+    QString statusAt(int row) const { return displayStatus(m_entries[row]); }
+    QVariant dataAt(int row, int role) const;
+    // Row of an entry, or -1. Hash lookup; rebuilt after rows move.
+    int rowOfEntry(const QString &entryId) const { return indexOfEntry(entryId); }
+
     // Bulk-add batching: countChanged/estimateChanged fire ONCE at
     // endBatch instead of per row. Without this, queueing a 599-episode
     // show rebuilt the QML group summary ~1200 times and froze the UI.
+    // Rows added inside a batch reach views together at endBatch: one
+    // insert range when they all landed after the existing rows, a few
+    // single inserts when some joined earlier groups, and one model reset
+    // when many did.
     void beginBatch() { m_batching = true; }
     void endBatch();
+
+    // Restore-time source check. A saved entry is dropped only when its
+    // file is gone while the folder that held it is present: an offline
+    // network mount (the folder missing, or an empty mount point) keeps
+    // its entries, and sync checks every file again anyway. One check per
+    // folder; the file itself is only looked at when its folder is there.
+    class SourceCheck {
+    public:
+        bool provenGone(const QString &filepath);
+    private:
+        QHash<QString, bool> m_folderPresent;
+    };
 
 signals:
     void countChanged();
@@ -166,7 +207,50 @@ signals:
 private:
     int indexOfEntry(const QString &entryId) const;
     void insertGrouped(SyncQueueEntry &&e);
+    QString displayStatus(const SyncQueueEntry &entry) const;
+    struct ArtistCompletion { QString note; bool warning; };
+    QHash<QString, ArtistCompletion> m_artistCompletion;
     QVector<SyncQueueEntry> m_entries;
+    QVector<QString> m_rowKeys;     // group key of each row, kept with m_entries
     bool m_batching = false;
     bool m_batchDirty = false;
+
+    // ── Indexes (adds were a full scan per add: quadratic at 5000 rows) ──
+    // Groups in row order. While every group is contiguous an add finds its
+    // place from the span alone; otherwise it falls back to the scan.
+    // Built lazily (also from const readers), so mutable.
+    struct GroupSpan { int start = 0; int count = 0; };
+    mutable QVector<GroupSpan> m_spans;
+    mutable QHash<QString, int> m_spanOf;   // key → index in m_spans
+    mutable bool m_contiguous = true;
+    // Duplicate checks of addTrack/addVideo/addPhoto, as counts per value.
+    struct TrackTuple {
+        QString album, title, artist;
+        int disc = 0, track = 0;
+        friend bool operator==(const TrackTuple &, const TrackTuple &) = default;
+        friend size_t qHash(const TrackTuple &t, size_t seed = 0) noexcept {
+            return qHashMulti(seed, t.album, t.title, t.artist, t.disc, t.track);
+        }
+    };
+    mutable QHash<QString, int> m_paths;
+    mutable QHash<qint64, int> m_trackLibraryIds;
+    mutable QHash<TrackTuple, int> m_trackTuples;         // every track entry
+    mutable QHash<TrackTuple, int> m_unlinkedTrackTuples; // track entries without a library id
+    mutable bool m_indexValid = false;      // groups + duplicate checks
+    mutable QHash<QString, int> m_rowById;
+    mutable bool m_rowByIdValid = false;
+    void ensureIndex() const;
+    void indexEntry(const SyncQueueEntry &e) const;
+    void invalidateIndex() { m_indexValid = false; m_rowByIdValid = false; }
+    bool isDuplicatePath(const QString &filepath);
+
+    // ── Row changes and what views are told ──
+    int m_viewRows = -1;            // >= 0 while a batch holds back new rows
+    bool m_resetting = false;       // inside a batch's model reset
+    int m_batchMiddleInserts = 0;
+    void insertRow(int at, SyncQueueEntry &&e, const QString &key);
+    void indexInsertedRow(int at, const QString &key, bool tail);
+    void removeRowRange(int first, int last);
+    void flushHeldRows();
+    void notifyRows(int first, int last, const QList<int> &roles);
 };

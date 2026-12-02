@@ -40,6 +40,8 @@ run spoken-native bash tests/spoken-media/native/run.sh
 run spoken-organization bash tests/spoken-organization/run-qml.sh
 run spoken-settings bash tests/spoken-organization/run-settings.sh
 run queue-actions env PHOTO_TEST_INPUT=tests/queue bash tests/actions/photo-run.sh
+run queue-scale bash tests/queue-scale/run.sh
+run queue-device node tests/queue-scale/run-device.mjs
 run spoken-sync node tests/spoken-sync/run-backend.mjs
 run spoken-covers node tests/spoken-cover-worker/run.mjs
 run device-spoken-qml bash tests/device-spoken/run-qml.sh
@@ -53,7 +55,15 @@ run audiobook-protocol bash libzune/tests/run-audiobook-gate.sh
 run audiobook-transfer-protocol bash libzune/tests/run-audiobook-protocol.sh
 run media-capabilities bash libzune/tests/run-media-capabilities.sh
 run brand-limits bash libzune/tests/run-brand-limits.sh
+run orphan-tracks bash libzune/tests/run-orphan-tracks.sh
 run video-protocol bash libzune/tests/run-video-named.sh
+run sync-notify bash libzune/tests/run-sync-notify.sh
+run sync-vault bash libzune/tests/run-vault.sh
+run ptp-stale bash libzune/tests/run-ptp-stale.sh
+run zmdb-patience bash libzune/tests/run-zmdb-patience.sh
+run zmdb-capacity bash libzune/tests/run-zmdb-capacity.sh
+run artist-index bash libzune/tests/run-artist-index.sh
+run hd-artist-index bash libzune/tests/run-hd-artist-index.sh
 run identity bash tests/music-dedup/run-identity.sh
 run migration bash tests/music-dedup/run-migration.sh
 run sync node tests/music-sync/run-backend.mjs
@@ -68,6 +78,7 @@ run playlist-db bash tests/playlist-order/run-db.sh
 run playlist-service node tests/playlist-order/run-backend.mjs
 run playlist-actions env PHOTO_TEST_INPUT=tests/actions/playlist bash tests/actions/photo-run.sh
 run music-actions node tests/actions/music/run.mjs
+run music-browser node tests/music-browser/run-backend.mjs
 run music-import bash tests/music-import/run.sh
 run local-music-copies bash tests/local-music-copies/run.sh
 run location-index bash tests/location/run-index.sh
@@ -85,5 +96,14 @@ run usb-rules bash tests/udev-setup/run.sh
 run device-import bash tests/device-music-import/run.sh
 run video-titles node tests/video-titles/run.mjs
 run video-repair node tests/video-titles/run-repair.mjs
+run video-names bash tests/video-names/run.sh
+run episode-groups bash tests/episode-groups/run.sh
+run decode-names bash libzune/tests/run-shrink-giants.sh
 run artwork-pipeline bash tests/artwork-pipeline/run.sh
+run hd-artist-art bash tests/hd-artist-art/run.sh
+run hd-artist-discovery bash tests/hd-artist-discovery/run.sh
+run hd-artist-worker node tests/hd-artist-art-worker/run.mjs
+run hd-sync-status bash tests/hd-sync-status/run.sh
+run auto-update bash tests/auto-update/run.sh
+run auto-update-qml bash tests/auto-update/run-qml.sh
 printf 'All software gates passed. Evidence: %s\n' "$zuuned_results"

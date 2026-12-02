@@ -5,6 +5,7 @@
  */
 
 #include "zune_internal.h"
+#include "hd/hd_artist_index.h"
 
 /*
  * Helper: read a uint32 from an MTP object property.
@@ -361,6 +362,7 @@ int zune_purge_track(ZuneDevice *dev, uint32_t item_id) {
         zune_set_error("Invalid device");
         return ZUNE_BLOWN;
     }
+    artist_index_drop(dev);   /* a delete may change artists */
 
     int ret = mtp_delete_object(&dev->ptp, item_id);
     if (ret != 0) {

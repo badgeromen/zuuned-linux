@@ -1,5 +1,7 @@
 #include "VideoMatcher.h"
 
+#include "EpisodeGroups.h"
+
 #include "TmdbClient.h"
 #include "VideoNaming.h"
 
@@ -9,7 +11,9 @@
 #include <QSet>
 #include <QStandardPaths>
 
+#include <algorithm>
 #include <climits>
+#include <cstdlib>
 #include <sqlite3.h>
 
 namespace {
@@ -99,7 +103,12 @@ void VideoMatcher::matchBatch(const QVector<LibVideo> &videos,
         // Created lazily ON THIS THREAD so QNetworkAccessManager gets the
         // right thread affinity.
         m_tmdb = new TmdbClient();
+        m_tmdb->setStopFlag(&m_stop);
         m_fanart = new FanartClient(m_tmdb);
+    }
+    if (m_stop) {
+        emit matchBatchFinished();
+        return;
     }
 
     int written = 0;
@@ -127,14 +136,16 @@ void VideoMatcher::matchBatch(const QVector<LibVideo> &videos,
 
     // Commit each series as soon as it resolves — a big show's rows land
     // in the DB without waiting for the rest of the batch.
-    for (auto it = tvGroups.begin(); it != tvGroups.end(); ++it) {
+    for (auto it = tvGroups.begin(); it != tvGroups.end() && !m_stop; ++it) {
         matchSeries(it.key(), it.value(), posterSource, &written);
         emit updatesCommitted(written);
         written = 0;
     }
 
-    for (const LibVideo &movie : movies)
+    for (const LibVideo &movie : movies) {
+        if (m_stop) break;
         matchMovie(movie, posterSource, &written);
+    }
     if (written > 0)
         emit updatesCommitted(written);
     emit matchBatchFinished();
@@ -178,19 +189,63 @@ void VideoMatcher::matchSeries(const QString &key, QVector<LibVideo> episodes,
         return;
     }
 
-    // Episode map for the seasons present in this batch (season 0 has no
-    // canonical TMDB numbering for local files — show-level only).
-    QHash<QString, TmdbEpisode> episodeMap;
+    // Local season -> the TMDB episodes its files are matched against.
+    // Usually TMDB's own season. One of the show's episode groups instead
+    // when TMDB does not list a local season (requesting it answers 404),
+    // and for every season when that group fits the local seasons better
+    // than TMDB's own: 224 episodes in one season for five local seasons,
+    // seasons of 20 for local seasons of 10. Season 0 has no canonical
+    // TMDB numbering for local files (show-level only).
+    QHash<int, int> localSizes = localSeasonSizes(seriesName);
     QSet<int> seasons;
-    for (const LibVideo &ep : episodes)
-        if (ep.season > 0)
-            seasons.insert(ep.season);
-    for (int seasonNumber : seasons)
-        for (const TmdbEpisode &ep : seasonEpisodes(res.tmdbId, seasonNumber))
-            episodeMap.insert(QStringLiteral("S%1E%2")
-                                  .arg(seasonNumber, 2, 10, QLatin1Char('0'))
-                                  .arg(ep.episodeNumber, 3, 10, QLatin1Char('0')),
-                              ep);
+    for (const LibVideo &ep : episodes) {
+        if (ep.season <= 0)
+            continue;
+        seasons.insert(ep.season);
+        localSizes[ep.season] = std::max(localSizes.value(ep.season), ep.episode);
+    }
+    QSet<int> unlisted;
+    for (auto it = localSizes.constBegin(); it != localSizes.constEnd(); ++it)
+        if (it.key() > 0 && !res.seasonEpisodeCounts.isEmpty()
+            && !res.seasonEpisodeCounts.contains(it.key()))
+            unlisted.insert(it.key());
+    QHash<int, QVector<TmdbEpisode>> grouped;
+    bool groupsOk = true;
+    if (!unlisted.isEmpty()) {
+        grouped = groupSeasons(res.tmdbId, localSizes, &groupsOk);
+        const QSet<int> fromGroup =
+            EpisodeGroups::seasonsFromGroup(localSizes, res.seasonEpisodeCounts, grouped);
+        for (auto it = grouped.begin(); it != grouped.end();)
+            it = fromGroup.contains(it.key()) ? std::next(it) : grouped.erase(it);
+    }
+
+    QHash<int, QVector<TmdbEpisode>> own;
+    QSet<int> failedSeasons;  // download failed for now: ask again later
+    QHash<QString, TmdbEpisode> episodeMap;
+    const auto episodeKey = [](int season, int episode) {
+        return QStringLiteral("S%1E%2")
+            .arg(season, 2, 10, QLatin1Char('0'))
+            .arg(episode, 3, 10, QLatin1Char('0'));
+    };
+    for (int seasonNumber : seasons) {
+        if (unlisted.contains(seasonNumber) || grouped.contains(seasonNumber))
+            continue;
+        bool ok = false;
+        const QVector<TmdbEpisode> list = seasonEpisodes(res.tmdbId, seasonNumber, &ok);
+        if (!ok) {
+            failedSeasons.insert(seasonNumber);
+            continue;
+        }
+        own.insert(seasonNumber, list);
+        for (const TmdbEpisode &ep : list)
+            episodeMap.insert(episodeKey(seasonNumber, ep.episodeNumber), ep);
+        // Some seasons number on from the ones before (season 2 starting
+        // at 53): their episodes also answer to their place in the season.
+        if (EpisodeGroups::numbersOnward(list))
+            for (int i = 0; i < list.size(); ++i)
+                if (!episodeMap.contains(episodeKey(seasonNumber, i + 1)))
+                    episodeMap.insert(episodeKey(seasonNumber, i + 1), list[i]);
+    }
 
     struct Resolved {
         LibVideo ep;
@@ -205,20 +260,50 @@ void VideoMatcher::matchSeries(const QString &key, QVector<LibVideo> episodes,
         r.ep = ep;
         r.season = ep.season;
         r.episode = ep.episode;
-        if (ep.season > 0 || ep.episode > 0) {
-            const auto it = episodeMap.constFind(
-                QStringLiteral("S%1E%2")
-                    .arg(ep.season, 2, 10, QLatin1Char('0'))
-                    .arg(ep.episode, 3, 10, QLatin1Char('0')));
-            if (it != episodeMap.constEnd()) {
+
+        const auto group = grouped.constFind(ep.season);
+        const auto ownSeason = own.constFind(ep.season);
+        if (group != grouped.constEnd()) {
+            // A group's season: the filename's title, else its position
+            // when the local season fits in the group's.
+            const bool fits = localSizes.value(ep.season, INT_MAX) <= group->size();
+            if (const TmdbEpisode *match =
+                    EpisodeGroups::matchEpisode(*group, ep.filename, ep.episode, fits)) {
                 r.hasTmdbEp = true;
-                r.tmdbEp = it.value();
+                r.tmdbEp = *match;
             }
+        } else {
+            // TMDB's own season: the filename's exact title first (a
+            // double episode TMDB counts once shifts every number after
+            // it), then the number, then a close title.
+            if (ownSeason != own.constEnd())
+                if (const TmdbEpisode *match =
+                        EpisodeGroups::matchTitle(*ownSeason, ep.filename, ep.episode, false)) {
+                    r.hasTmdbEp = true;
+                    r.tmdbEp = *match;
+                }
+            if (!r.hasTmdbEp && (ep.season > 0 || ep.episode > 0)) {
+                const auto it = episodeMap.constFind(episodeKey(ep.season, ep.episode));
+                if (it != episodeMap.constEnd()) {
+                    r.hasTmdbEp = true;
+                    r.tmdbEp = it.value();
+                }
+            }
+            if (!r.hasTmdbEp && ownSeason != own.constEnd())
+                if (const TmdbEpisode *match =
+                        EpisodeGroups::matchTitle(*ownSeason, ep.filename, ep.episode, true)) {
+                    r.hasTmdbEp = true;
+                    r.tmdbEp = *match;
+                }
         }
 
         // Absolute-numbered anime: "One Piece - 1043" parses as S1E1043.
-        // When the number exceeds season 1's count, walk the counts.
+        // When the number exceeds season 1's count, walk the counts. Never
+        // for a file that names its season: "S01E26" beyond TMDB's 25 (a
+        // two-part pilot counted once) or the special "S00E06" is that
+        // episode, not season 2's first.
         if (!r.hasTmdbEp && ep.season <= 1 && !ep.userEdited
+            && !VideoNaming::namesSeason(ep.filename)
             && ep.episode > res.seasonEpisodeCounts.value(1, INT_MAX)) {
             int realSeason = 0, realEpisode = 0;
             if (mapAbsoluteEpisode(ep.episode, res.seasonEpisodeCounts,
@@ -240,9 +325,18 @@ void VideoMatcher::matchSeries(const QString &key, QVector<LibVideo> episodes,
     // Stills (image CDN, unthrottled) then one write transaction.
     sqlite3_exec(connection(), "BEGIN;", nullptr, nullptr, nullptr);
     for (const Resolved &r : resolved) {
+        // Its season failed to download for now: no answer for this row
+        // yet, so it stays queued for another attempt instead of settling.
+        if (!r.hasTmdbEp && (failedSeasons.contains(r.ep.season)
+                             || (!groupsOk && unlisted.contains(r.ep.season)))) {
+            writeAttempt(r.ep.id);
+            (*written)++;
+            continue;
+        }
         QString still;
         if (r.hasTmdbEp && !r.tmdbEp.stillPath.isEmpty())
-            still = downloadStill(r.tmdbEp, res.tmdbId, r.season);
+            still = downloadStill(r.tmdbEp, res.tmdbId,
+                                  r.tmdbEp.seasonNumber > 0 ? r.tmdbEp.seasonNumber : r.season);
 
         const bool changed = (r.season != r.ep.season || r.episode != r.ep.episode);
         writeTvRow(r.ep, res, r.hasTmdbEp ? &r.tmdbEp : nullptr, still,
@@ -310,16 +404,67 @@ VideoMatcher::SeriesResolution VideoMatcher::resolveSeries(
     return out;
 }
 
-QVector<TmdbEpisode> VideoMatcher::seasonEpisodes(int showId, int season) {
+QVector<TmdbEpisode> VideoMatcher::seasonEpisodes(int showId, int season, bool *okOut) {
     const QString key = QStringLiteral("%1#%2").arg(showId).arg(season);
     const auto it = m_seasonMemo.constFind(key);
-    if (it != m_seasonMemo.constEnd())
+    if (it != m_seasonMemo.constEnd()) {
+        if (okOut) *okOut = true;
         return it.value();
+    }
     bool ok = false;
     const QVector<TmdbEpisode> eps = m_tmdb->seasonEpisodes(showId, season, &ok);
     if (ok)
         m_seasonMemo.insert(key, eps); // don't memoize failures
+    if (okOut) *okOut = ok;
     return eps;
+}
+
+QHash<int, QVector<TmdbEpisode>> VideoMatcher::groupSeasons(
+    int showId, const QHash<int, int> &localSeasons, bool *ok) {
+    *ok = true;
+    QList<int> keys = localSeasons.keys();
+    std::sort(keys.begin(), keys.end());
+    QString memoKey = QString::number(showId);
+    for (int season : keys)
+        memoKey += QStringLiteral("#%1:%2").arg(season).arg(localSeasons.value(season));
+    const auto memo = m_groupMemo.constFind(memoKey);
+    if (memo != m_groupMemo.constEnd())
+        return memo.value();
+
+    const QVector<TmdbEpisodeGroupInfo> infos = m_tmdb->episodeGroups(showId, ok);
+    if (!*ok)
+        return {};
+    const int maxSeason = keys.isEmpty() ? 0 : keys.last();
+    QVector<QVector<TmdbEpisodeGroup>> fetched;
+    for (const TmdbEpisodeGroupInfo &info : EpisodeGroups::candidates(infos, maxSeason)) {
+        fetched.append(m_tmdb->episodeGroup(info.id, ok));
+        if (!*ok)
+            return {};
+    }
+    const QHash<int, QVector<TmdbEpisode>> seasons =
+        EpisodeGroups::bestSeasons(fetched, localSeasons);
+    m_groupMemo.insert(memoKey, seasons);
+    fprintf(stderr, "[matcher] episode groups for show %d: %d of %d local seasons\n",
+            showId, int(seasons.size()), int(localSeasons.size()));
+    return seasons;
+}
+
+QHash<int, int> VideoMatcher::localSeasonSizes(const QString &series) {
+    QHash<int, int> sizes;
+    sqlite3 *db = connection();
+    if (!db || series.isEmpty())
+        return sizes;
+    sqlite3_stmt *stmt = nullptr;
+    sqlite3_prepare_v2(db,
+        "SELECT season, MAX(episode) FROM videos WHERE series=? COLLATE NOCASE"
+        " AND season>0 GROUP BY season;", -1, &stmt, nullptr);
+    if (!stmt)
+        return sizes;
+    bindQ(stmt, 1, series);
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        sizes.insert(sqlite3_column_int(stmt, 0), sqlite3_column_int(stmt, 1));
+    sqlite3_finalize(stmt);
+    return sizes;
 }
 
 QString VideoMatcher::downloadStill(const TmdbEpisode &ep, int showId, int season) {
@@ -409,6 +554,8 @@ void VideoMatcher::matchMovie(const LibVideo &video, const QString &posterSource
 void VideoMatcher::writeTvRow(const LibVideo &v, const SeriesResolution &show,
                               const TmdbEpisode *ep, const QString &still,
                               int fixedSeason, int fixedEpisode) {
+    // After a stop, results may rest on requests that were cut short.
+    if (m_stop) return;
     sqlite3 *db = connection();
     if (!db)
         return;
@@ -481,6 +628,8 @@ void VideoMatcher::writeTvRow(const LibVideo &v, const SeriesResolution &show,
 }
 
 void VideoMatcher::writeMovieRow(qint64 id, const SeriesResolution &meta) {
+    // After a stop, results may rest on requests that were cut short.
+    if (m_stop) return;
     sqlite3 *db = connection();
     if (!db)
         return;
@@ -509,6 +658,7 @@ void VideoMatcher::writeMovieRow(qint64 id, const SeriesResolution &meta) {
 }
 
 void VideoMatcher::writeNoMatch(qint64 id) {
+    if (m_stop) return;
     sqlite3 *db = connection();
     if (!db)
         return;
@@ -524,6 +674,7 @@ void VideoMatcher::writeNoMatch(qint64 id) {
 }
 
 void VideoMatcher::writeAttempt(qint64 id) {
+    if (m_stop) return;
     sqlite3 *db = connection();
     if (!db)
         return;

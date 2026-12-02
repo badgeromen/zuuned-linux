@@ -41,12 +41,17 @@ void TrackModel::setRows(QVector<TrackRow> rows) {
 }
 
 void TrackModel::removeByItemIds(const QSet<quint32> &ids) {
+    // Each run of deleted rows leaves in one step.
     for (int i = m_rows.size() - 1; i >= 0; i--) {
-        if (ids.contains(m_rows[i].itemId)) {
-            beginRemoveRows({}, i, i);
-            m_rows.removeAt(i);
-            endRemoveRows();
-        }
+        if (!ids.contains(m_rows[i].itemId))
+            continue;
+        int first = i;
+        while (first > 0 && ids.contains(m_rows[first - 1].itemId))
+            --first;
+        beginRemoveRows({}, first, i);
+        m_rows.remove(first, i - first + 1);
+        endRemoveRows();
+        i = first;
     }
 }
 
@@ -67,6 +72,7 @@ QVariantList TrackModel::rowsSnapshot() const {
         m.insert(QStringLiteral("album"), t.album);
         m.insert(QStringLiteral("genre"), t.genre);
         m.insert(QStringLiteral("durationMs"), t.durationMs);
+        m.insert(QStringLiteral("filesize"), t.filesize);
         m.insert(QStringLiteral("trackNumber"), t.trackNumber);
         m.insert(QStringLiteral("discNumber"), t.discNumber);
         m.insert(QStringLiteral("trackNumberReliable"), t.trackNumberReliable);

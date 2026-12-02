@@ -26,6 +26,7 @@ class LibraryScanner : public QObject {
     Q_OBJECT
 
 public:
+    enum ChangedKind { ChangedMusic = 1, ChangedVideos = 2, ChangedPhotos = 4 };
     explicit LibraryScanner(QObject *parent = nullptr);
     // Explicit DB path for tests; default = the app DB.
     void setDbPath(const QString &path) { m_dbPath = path; }
@@ -41,8 +42,9 @@ signals:
     // file counts
     void progress(const QString &stage, int current, int total,
                   const QString &currentFile);
-    // Emitted after each committed chunk — the UI facade reloads.
-    void chunkCommitted();
+    // Emitted after each committed chunk; kinds = Changed* flags. The UI
+    // facade merges these into its next (throttled) refresh.
+    void chunkCommitted(int kinds);
     void finished(int tracksAdded, int tracksUpdated, int photosAdded);
     void failed(const QString &error);
     // Quiet diagnostics for Settings; failed reads never become fake tracks.

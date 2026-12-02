@@ -90,6 +90,7 @@ SRCS     := $(SRCDIR)/device.c \
             $(SRCDIR)/util.c \
             $(SRCDIR)/usb_recovery.c \
             $(SRCDIR)/finalize.c \
+            $(SRCDIR)/vault.c \
             $(SRCDIR)/search.c \
             $(SRCDIR)/wiretap.c \
             $(SRCDIR)/ptp.c \
@@ -162,8 +163,12 @@ $(OBJDIR)/%.o: $(SRCDIR)/%.c $(INCDIR)/zune.h $(SRCDIR)/zune_internal.h | $(OBJD
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJDIR)/hd_artwork.o: $(wildcard $(SRCDIR)/hd/*.h)
+# The connection artist index (2026-11-14) is inlined wherever artists may change.
+$(OBJDIR)/album.o $(OBJDIR)/device.o $(OBJDIR)/finalize.o $(OBJDIR)/photo.o $(OBJDIR)/playlist.o \
+  $(OBJDIR)/podcast.o $(OBJDIR)/track.o $(OBJDIR)/upload.o $(OBJDIR)/vault.o $(OBJDIR)/video.o: $(SRCDIR)/hd/hd_artist_index.h
 
 $(OBJDIR)/mtp.o: $(SRCDIR)/mtp.h $(SRCDIR)/mtp_text.h
+$(OBJDIR)/ptp.o $(OBJDIR)/zmdb.o $(OBJDIR)/zmdb_io.o: $(SRCDIR)/zmdb.h
 $(OBJDIR)/podcast.o $(OBJDIR)/spoken_inventory.o: $(SRCDIR)/mtp.h $(SRCDIR)/mtp_text.h
 
 ifeq ($(UNAME),Darwin)

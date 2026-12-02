@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.21)
+project(QueueScaleGate LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_AUTOMOC ON)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Quick Qml Test QuickTest)
+get_filename_component(ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+# Only the queue models: no app QML module, device service or USB.
+set(QUEUE_SOURCES
+    ${ROOT}/src/sync/SyncQueueModel.cpp ${ROOT}/src/sync/SyncQueueModel.h
+    ${ROOT}/src/sync/QueueDisplayModel.cpp ${ROOT}/src/sync/QueueDisplayModel.h)
+add_executable(queue-scale backend.cpp ${QUEUE_SOURCES})
+target_include_directories(queue-scale PRIVATE ${ROOT}/src/sync)
+target_link_libraries(queue-scale PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Test)
+add_executable(queue-panel qml-main.cpp ${QUEUE_SOURCES})
+target_include_directories(queue-panel PRIVATE ${ROOT}/src/sync)
+target_link_libraries(queue-panel PRIVATE Qt6::Quick Qt6::Qml Qt6::QuickTest)
+option(QUEUE_SCALE_SANITIZE "Build with AddressSanitizer and UBSan" OFF)
+if(QUEUE_SCALE_SANITIZE)
+    foreach(target queue-scale queue-panel)
+        target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g)
+        target_link_options(${target} PRIVATE -fsanitize=address,undefined)
+    endforeach()
+endif()

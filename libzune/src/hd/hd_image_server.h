@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #define HDIS_FLOWS 16
 #define HDIS_MSS 1000
 #define HDIS_REQUEST 4096
@@ -37,7 +38,9 @@ typedef struct {
   unsigned width, height; /* Parsed from JPEG, never trusted from caller. */
 } HdImageAsset;
 typedef int (*HdImageEmit)(void *, const uint8_t *, size_t);
+typedef struct HdImageServer HdImageServer;
 typedef struct {
+  HdImageServer *catalog; /* the catalog that answered this flow's request */
   int active, established, pending, fin_sent, response, image, background,
       primary, biography;
   size_t asset_index;
@@ -49,7 +52,7 @@ typedef struct {
   uint64_t last_send;
   unsigned retries;
 } HdImageFlow;
-typedef struct {
+struct HdImageServer {
   uint32_t server_ip, seed;
   uint16_t packet_id, proxy_port;
   char guid[37], image_guid[37], dns_hostname[128], last_request[256],
@@ -76,7 +79,13 @@ typedef struct {
   unsigned fwlink_diagnostic_responses, background_completed;
   unsigned capacity_refused, peak_flows;
   HdImageFlow flow[HDIS_FLOWS];
-} HdImageServer;
+  /* Several artists on one transport: this server first, then other
+   * prepared servers whose flows stay unused (see
+   * hd_image_server_bind_catalogs). Empty: this server's catalog only. */
+  HdImageServer **catalogs;
+  size_t catalog_count;
+  unsigned catalog_requests; /* requests this catalog answered (200) */
+};
 static uint16_t hdis_u16(const uint8_t *p) {
   return (uint16_t)((p[0] << 8) | p[1]);
 }
@@ -812,8 +821,21 @@ static int hdis_request(HdImageServer *s, HdImageFlow *f) {
   for (i = 0; i < head_end; i++)
     if (f->request[i] == 0 || f->request[i] > 127)
       return -2;
-  route =
-      hdis_catalog_route(s, f->request, line_end, head_end, &f->asset_index);
+  /* The catalog owning the exact artist or image ID answers; IDs are
+   * unique across the table, so the first match is the only one. */
+  HdImageServer *owner = s;
+  route = 0;
+  if (s->catalog_count) {
+    for (size_t c = 0; c < s->catalog_count && !route; c++) {
+      route = hdis_catalog_route(s->catalogs[c], f->request, line_end,
+                                 head_end, &f->asset_index);
+      if (route) owner = s->catalogs[c];
+    }
+  } else
+    route =
+        hdis_catalog_route(s, f->request, line_end, head_end, &f->asset_index);
+  f->catalog = owner;
+  if (route) owner->catalog_requests++;
   matched = route >= 1 && route <= 3;
   fwlink_diagnostic = route == 7;
   s->requests++;
@@ -833,22 +855,22 @@ static int hdis_request(HdImageServer *s, HdImageFlow *f) {
   f->background = route == 1;
   f->primary = route == 2;
   f->biography = route == 6;
-  if (f->biography) s->biography_requests++;
+  if (f->biography) owner->biography_requests++;
   f->body = NULL;
   f->body_n = 0;
   if (matched) {
-    f->body = s->assets[f->asset_index].jpeg;
-    f->body_n = s->assets[f->asset_index].jpeg_n;
-    s->asset_requests[f->asset_index]++;
+    f->body = owner->assets[f->asset_index].jpeg;
+    f->body_n = owner->assets[f->asset_index].jpeg_n;
+    owner->asset_requests[f->asset_index]++;
     type = "image/jpeg";
   } else if (fwlink_diagnostic) {
     f->body = fwlink_diagnostic_body;
     f->body_n = sizeof(fwlink_diagnostic_body) - 1;
     type = "text/html";
   } else if (route >= 4 && route <= 6) {
-    f->body = (const uint8_t *)(route == 4   ? s->overview
-                                : route == 5 ? s->images
-                                             : s->biography);
+    f->body = (const uint8_t *)(route == 4   ? owner->overview
+                                : route == 5 ? owner->images
+                                             : owner->biography);
     f->body_n = strlen((const char *)f->body);
     type = "application/atom+xml; charset=utf-8";
   }
@@ -899,6 +921,38 @@ static int hd_image_server_init(HdImageServer *s, uint32_t ip, const char *guid,
   return hd_image_server_set_artist(s, NULL);
 }
 /* Returns 0 for accepted/ignored input, -1 only for output failure. */
+/* Answer several artists on root's transport: items[0] is root, the others
+ * are prepared servers that never see a packet. Each catalog GUID and every
+ * image ID must be unique across the table, so a response and its
+ * acknowledgement always belong to one artist. The table stays borrowed and
+ * unchanged until the session ends. */
+#define HDIS_CATALOGS_MAX 64
+static int hd_image_server_bind_catalogs(HdImageServer *root,
+                                         HdImageServer **items, size_t n) {
+  if (!root || !items || !n || n > HDIS_CATALOGS_MAX || items[0] != root ||
+      root->catalog_count)
+    return -1;
+  for (size_t i = 0; i < n; i++) {
+    const HdImageServer *a = items[i];
+    if (!a || !a->asset_count || a->asset_count > HDIS_ASSETS ||
+        (i && (a->catalog_count || a->requests)))
+      return -1;
+    for (size_t j = 0; j < i; j++) {
+      const HdImageServer *b = items[j];
+      if (a == b || !strcasecmp(a->guid, b->guid))
+        return -1;
+      for (size_t x = 0; x < a->asset_count; x++)
+        for (size_t y = 0; y < b->asset_count; y++)
+          if (!strcasecmp(a->assets[x].guid, b->assets[y].guid) ||
+              !strcasecmp(a->assets[x].guid, b->guid) ||
+              !strcasecmp(b->assets[y].guid, a->guid))
+            return -1;
+    }
+  }
+  root->catalogs = items;
+  root->catalog_count = n;
+  return 0;
+}
 static int hd_image_server_packet(HdImageServer *s, const uint8_t *p,
                                   size_t n) {
   s->frozen = 1;
@@ -1035,34 +1089,36 @@ static int hd_image_server_packet(HdImageServer *s, const uint8_t *p,
     f->pending = 0;
     f->established = 1;
     if (f->fin_sent) {
+      /* Credit the catalog that answered, never another artist. */
+      HdImageServer *o = f->catalog ? f->catalog : s;
       if (f->image) {
         size_t index = f->asset_index;
-        s->image_completed++;
-        for (size_t j = 0; j < s->gallery_count; j++)
-          if (s->gallery_indices[j] == index) {
-            s->gallery_completed++;
-            if (!s->asset_completed[index]) s->distinct_gallery_completed++;
+        o->image_completed++;
+        for (size_t j = 0; j < o->gallery_count; j++)
+          if (o->gallery_indices[j] == index) {
+            o->gallery_completed++;
+            if (!o->asset_completed[index]) o->distinct_gallery_completed++;
           }
-        if (!s->asset_completed[index]) {
+        if (!o->asset_completed[index]) {
           int seen = 0;
-          s->distinct_assets_completed++;
-          for (size_t j = 0; j < s->asset_count; j++)
-            if (s->asset_completed[j] &&
-                s->assets[j].jpeg_n == s->assets[index].jpeg_n &&
-                !memcmp(s->assets[j].jpeg, s->assets[index].jpeg,
-                        s->assets[index].jpeg_n))
+          o->distinct_assets_completed++;
+          for (size_t j = 0; j < o->asset_count; j++)
+            if (o->asset_completed[j] &&
+                o->assets[j].jpeg_n == o->assets[index].jpeg_n &&
+                !memcmp(o->assets[j].jpeg, o->assets[index].jpeg,
+                        o->assets[index].jpeg_n))
               seen = 1;
           if (!seen)
-            s->distinct_contents_completed++;
+            o->distinct_contents_completed++;
         }
-        s->asset_completed[index]++;
+        o->asset_completed[index]++;
       }
       if (f->primary)
-        s->primary_completed++;
+        o->primary_completed++;
       if (f->biography)
-        s->biography_completed++;
+        o->biography_completed++;
       if (f->background)
-        s->background_completed++;
+        o->background_completed++;
       f->active = 0;
       return 0;
     }

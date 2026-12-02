@@ -38,7 +38,10 @@ tests remain separate: `bash libzune/tests/run-podcasts.sh`.
 Run `bash tests/spoken-media/native/run.sh`. It builds real SpokenMediaService,
 SpokenStore, PlayerService/mpv and the native QML pages, using the normal Qt Quick,
 Qt Test, SQLite, FFmpeg and mpv development dependencies. All settings, media and
-databases use disposable `/tmp/zuuned-spoken-native-*` profiles. HTTP is loopback
+databases use disposable `/tmp/zuuned-spoken-native-*` profiles. Each checkout
+builds in its own `/tmp/zuuned-spoken-native-build-<hash of its path>` (CMake
+refuses a build directory another checkout configured), and a failed configure
+or build prints the end of its log. HTTP is loopback
 only, mpv audio uses the null output, and DeviceService is a disconnected stub.
 There is no device/USB access. ArtworkRequest is a rendering stub; production
 artwork processing retains its independent regression suite.

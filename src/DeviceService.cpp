@@ -1,4 +1,5 @@
 #include "DeviceService.h"
+#include "sync/AlbumRepairJournal.h"
 #include "TrackImportPath.h"
 #include "DevicePlaylistState.h"
 #include "UsbWatcher.h"
@@ -103,6 +104,7 @@ DeviceService::DeviceService(QObject *parent, bool watchDevice) : QObject(parent
     connect(m_worker, &DeviceWorker::artDone, this, &DeviceService::onArtDone);
     connect(m_worker, &DeviceWorker::stage, this, &DeviceService::onWorkerStage);
     connect(this, &DeviceService::workerFinalize, m_worker, &DeviceWorker::doFinalize);
+    connect(this, &DeviceService::workerSealVault, m_worker, &DeviceWorker::doSealVault);
     connect(this, &DeviceService::workerPurgeItems, m_worker, &DeviceWorker::doPurgeItems);
     connect(this, &DeviceService::workerPurgeInterruptedVideo, m_worker, &DeviceWorker::doPurgeInterruptedVideo);
     connect(m_worker, &DeviceWorker::interruptedVideoPurged, this, &DeviceService::interruptedVideoPurged);
@@ -163,6 +165,7 @@ DeviceService::DeviceService(QObject *parent, bool watchDevice) : QObject(parent
             [this](double capacityGB, double freeGB) {
         m_capacityGB = capacityGB;
         m_freeGB = freeGB;
+        emit storageChanged();
         emit stateChanged();
     });
     connect(m_worker, &DeviceWorker::renameDeviceDone, this,
@@ -191,6 +194,7 @@ DeviceService::DeviceService(QObject *parent, bool watchDevice) : QObject(parent
                     break;
                 }
             }
+            emit videosListChanged();
             emit stateChanged();
         }
         emit renameFinished(itemId, newName, ok);
@@ -213,6 +217,9 @@ DeviceService::DeviceService(QObject *parent, bool watchDevice) : QObject(parent
         QTimer::singleShot(0, this, &DeviceService::refreshSpokenMedia);
     };
     connect(this, &DeviceService::stateChanged, this, retrySpokenRead);
+    for (const auto change : {&DeviceService::stateChanged, &DeviceService::purgeChanged,
+                              &DeviceService::pullChanged, &DeviceService::spokenMediaChanged})
+        connect(this, change, this, &DeviceService::deviceWorkChanged);
     connect(this, &DeviceService::purgeChanged, this, retrySpokenRead);
     connect(this, &DeviceService::pullChanged, this, retrySpokenRead);
     m_workerThread.start();
@@ -227,13 +234,21 @@ DeviceService::DeviceService(QObject *parent, bool watchDevice) : QObject(parent
 
 DeviceService::~DeviceService() {
     if (m_watcher) m_watcher->stop();
+    // Stop a transfer at its next chunk rather than destroying the worker
+    // mid-operation: a QThread destroyed while running aborts the process,
+    // and a send cut off on the wire leaves a partial object that can crash
+    // the firmware on playback.
+    if (m_worker) m_worker->requestAbort();
     if (m_connected)
         emit workerSever();
     m_workerThread.quit();
+    if (!m_workerThread.wait(30000)) {
+        fprintf(stderr, "[device] a device operation is still finishing; waiting before exit\n");
+        m_workerThread.wait();
+    }
     // Wipe the loaded MTPZ keys only once the worker (and any device it
     // held) is gone: zune_go_dark requires no open device.
-    if (m_workerThread.wait(5000))
-        zune_go_dark();
+    zune_go_dark();
 }
 
 void DeviceService::onZuneArrived() {
@@ -303,6 +318,7 @@ void DeviceService::clearDeviceState() {
     m_capacityGB = m_freeGB = 0;
     m_musicGB = m_videoGB = m_photoGB = 0;
     m_trackCount = m_albumCount = m_artistCount = 0;
+    m_albumRepairHint = 0;
     m_artistsList.clear();
     m_albumsList.clear();
     m_genresList.clear();
@@ -317,6 +333,14 @@ void DeviceService::clearDeviceState() {
     m_trackToAlbumArt.clear();
     m_trackToAlbumArtist.clear();
     m_tracks.setRows({});
+    emitDeviceDataChanged();
+}
+
+void DeviceService::emitDeviceDataChanged() {
+    emit storageChanged();
+    emit musicLibraryChanged();
+    emit videosListChanged();
+    emit photosListChanged();
 }
 
 void DeviceService::breach() {
@@ -414,6 +438,14 @@ void DeviceService::onBreachDone(const DeviceWorker::BreachData &r) {
         m_trackToAlbumArt = r.trackToAlbumArt;
         m_trackToAlbumArtist = r.trackToAlbumArtist;
         m_tracks.setRows(r.tracks);
+        // Songs without a real album that Zuuned's own record can rebuild,
+        // by the same strict check a sync repairs from.
+        m_albumRepairHint = m_libraryError.isEmpty()
+            ? AlbumRepairJournal::repairable(r.serial, r.albumRepairSongs) : 0;
+        if (!r.albumRepairSongs.isEmpty())
+            fprintf(stderr, "[device] %lld song%s without a real album, %d rebuildable from Zuuned's record\n",
+                    static_cast<long long>(r.albumRepairSongs.size()), r.albumRepairSongs.size() == 1 ? "" : "s",
+                    m_albumRepairHint);
         // Storage breakdown for the stats tab — HD (Pavo) ONLY. Every
         // other generation's ZMDB carries no sizes at these offsets
         // (B1, verified on the 120's dump: track +16 is DURATION,
@@ -449,6 +481,7 @@ void DeviceService::onBreachDone(const DeviceWorker::BreachData &r) {
         m_status = m_libraryError.isEmpty()
             ? QStringLiteral("Connected")
             : QStringLiteral("Connected, but the Zune's library could not be read");
+        emitDeviceDataChanged();
     }
     emit stateChanged();
 }
@@ -470,8 +503,19 @@ void DeviceService::onSeverDone() {
         m_awaitingDisconnect = false;  // auto-detect may reconnect now (mac)
         m_status = QStringLiteral("Disconnected — the Zune is re-indexing");
         emit stateChanged();
+        return;
     }
-    // Otherwise state was already cleared on request; nothing further.
+    // The worker closed the connection itself (an HD artwork session left
+    // the transport uncertain). Requested severs clear state before asking.
+    if (m_connected) {
+        m_connected = false;
+        clearDeviceState();
+        m_status = m_devicePresent
+            ? QStringLiteral("Disconnected after a device error — reconnect the Zune")
+            : QStringLiteral("Waiting for a Zune…");
+        fprintf(stderr, "[device] the device connection was closed after an error\n");
+        emit stateChanged();
+    }
 }
 
 void DeviceService::setAwaitingDisconnect(bool v) {
@@ -513,6 +557,9 @@ void DeviceService::onFinalizeDone(bool ok) {
         return;  // finalize during a sync flow — SyncEngine handles it
     if (!ok)
         fprintf(stderr, "[device] finalize reported failure — severing anyway\n");
+    // Close the sync session a sync opened (0x922F, 0x9215; nothing when
+    // none is open), as Windows does after its last transfer.
+    emit workerSealVault();
     emit workerSever();
 }
 
@@ -598,23 +645,42 @@ bool DeviceService::hasDeviceTrack(const QVariantMap &track, const QVariantList 
     return m_deviceMusicIndex.resolve(MusicIdentity::fromMap(track), peers).matched();
 }
 
+namespace {
+// MusicIdentity::fromMap of a TrackModel snapshot row, without building it.
+MusicIdentity::Track deviceIdentity(const TrackRow &t) {
+    return MusicIdentity::normalized({t.artist, t.album, t.title,
+        t.discNumberReliable ? t.discNumber : 0,
+        t.trackNumberReliable ? t.trackNumber : 0});
+}
+
+QString compatibilityKey(const MusicIdentity::Track &identity) {
+    return identity.artist + QLatin1Char('\t') + identity.album
+        + QLatin1Char('\t') + identity.title;
+}
+}
+
 void DeviceService::rebuildOnDeviceKeys() {
     m_onDeviceKeys.clear();
     m_deviceMusicIndex.clear();
-    const auto rows = m_tracks.rowsSnapshot();
-    for (const auto &value : rows) {
-        const auto row = value.toMap();
-        m_deviceMusicIndex.add(MusicIdentity::fromMap(row), row.value(QStringLiteral("itemId")).toLongLong());
+    const QVector<TrackRow> &rows = m_tracks.rows();
+    QVector<MusicIdentity::Track> identities;
+    identities.reserve(rows.size());
+    for (const TrackRow &row : rows) {
+        identities.append(deviceIdentity(row));
+        m_deviceMusicIndex.add(identities.last(), row.itemId);
     }
     ++m_musicIdentityRevision;
     // Compatibility map only. New consumers use hasDeviceTrack with source
     // peers, so unknown readback cannot hide another disc with the same title.
-    for (const auto &value : rows) {
-        auto identity = MusicIdentity::fromMap(value.toMap());
+    // Rows sharing a key resolve alike, so each key is resolved once.
+    QSet<QString> resolved;
+    for (auto identity : std::as_const(identities)) {
         identity.discNumber = identity.trackNumber = 0;
+        const QString key = compatibilityKey(identity);
+        if (resolved.contains(key)) continue;
+        resolved.insert(key);
         if (m_deviceMusicIndex.resolve(identity).matched())
-            m_onDeviceKeys.insert(identity.artist + QLatin1Char('\t') + identity.album
-                + QLatin1Char('\t') + identity.title, true);
+            m_onDeviceKeys.insert(key, true);
     }
     m_photoOnDeviceKeys.clear();
     for (const QVariant &v : std::as_const(m_photosList))
@@ -627,13 +693,27 @@ void DeviceService::rebuildOnDeviceKeys() {
                 qPrintable(m_photoOnDeviceKeys.constBegin().key()));
 }
 
+// One more track: only its own bucket can change (a key resolves from the
+// tracks with the same artist, album and title), so only its key is resolved.
+void DeviceService::indexDeviceTrack(const TrackRow &row) {
+    auto identity = deviceIdentity(row);
+    m_deviceMusicIndex.add(identity, row.itemId);
+    ++m_musicIdentityRevision;
+    identity.discNumber = identity.trackNumber = 0;
+    const QString key = compatibilityKey(identity);
+    if (m_deviceMusicIndex.resolve(identity).matched())
+        m_onDeviceKeys.insert(key, true);
+    else
+        m_onDeviceKeys.remove(key);
+}
+
 void DeviceService::noteSyncedPhoto(const QString &name) {
     m_photosList.append(QVariantMap{{"itemId", 0u},
                                     {"name", name},
                                     {"parentId", 0u},
                                     {"sizeMB", 0.0}});
     m_photoOnDeviceKeys.insert(photoStem(name), true);
-    emit stateChanged();
+    emit photosListChanged();
 }
 
 void DeviceService::noteSyncedTrack(const QString &title, const QString &artist,
@@ -651,8 +731,8 @@ void DeviceService::noteSyncedTrack(const QString &title, const QString &artist,
     row.identityFromReadback = false;
     m_tracks.appendRow(row);
     m_trackCount = m_tracks.rowCount();
-    rebuildOnDeviceKeys();
-    emit stateChanged();
+    indexDeviceTrack(row);
+    emit musicLibraryChanged();
 }
 
 void DeviceService::renameItem(quint32 itemId, const QString &newName) {
@@ -841,7 +921,7 @@ void DeviceService::requestPhotoFull(quint32 itemId) {
 
 void DeviceService::noteSyncedVideo(const QVariantMap &video) {
     m_videosList.append(video);
-    emit stateChanged();
+    emit videosListChanged();
 }
 
 bool DeviceService::udevRuleOk() const {
@@ -1161,6 +1241,7 @@ void DeviceService::onPurgeDone(int okCount, int failCount,
     // next breach re-reads ground truth.
     m_purging = false;
     m_purgeCurrent = m_purgeTotal = 0;
+    emitDeviceDataChanged();
     const QString freedStr = freed >= 1000000000LL
         ? QStringLiteral("%1 GB").arg(freed / 1e9, 0, 'f', 1)
         : QStringLiteral("%1 MB").arg(qRound(freed / 1e6));

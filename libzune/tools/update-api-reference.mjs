@@ -11,7 +11,19 @@ const declarations = [...clean.matchAll(/^[A-Za-z_][\w \t*]*?[ \t*]+(zune_\w+)[ 
 const notes = Object.fromEntries(`
 hd_art_validate|Software-only full JPEG/UUID/UTF-8 validation. No USB or network. Inputs remain borrowed. Returns OK or INVALID. Requires native libavcodec JPEG decoding support.
 hd_art_serve|Blocking serialized HD catalog session with full initialization, a single READY callback and safe tunnel closure. Configured buffers remain immutable/borrowed until return. Result carries per-asset and biography acknowledgments, PARTIAL for cache/no-fetch, cancellation and safe_to_continue. Never finalize or retry after unsafe return; sever/reconnect. No hosted server, sockets, deletion, GUID replacement or provider fetching. Physical display and persistence remain separate gates.
-hd_art_ensure_artist|Reuse one matching artist with exact catalog GUID, or atomically create a fresh tagged artist after complete artist inventory. Refuses ambiguous names, GUID collisions and existing unbound/different GUIDs without writes. Result retains handle/write_attempted/created on failures; never blindly retry or delete. Requires authenticated HD and serialized ownership. Exact readback is required for success.
+hd_art_serve_with|The zune_hd_art_serve session, also answering up to 63 other artists' catalogs (artists the HD already has or is waiting for) on request, with exact catalog/image IDs unique across all configs (INVALID before USB otherwise). other_results[i] reports each: OK only when every image (and a supplied biography) was acknowledged. Completion depends on config alone; the quiet period is 8 s once another artist was asked for. Both functions retry a busy stream open, or a stream whose link is not up 30 s after opening, after 5, 10, 20 and 40 s; abort/disconnect ends a pause. While the HD keeps requesting, a session stays open past duration_ms: 20 s after its last request, at most three durations or 15 minutes, its outbound packet budget growing with it. After a session ended by its deadline or without a link, the next one on the connection waits 10 s before opening.
+hd_art_inspect_artist|Read-only complete existing-artist lookup. OK plus handle zero proves absence without creation. Found snapshots carry bounded exact wire names, filename, persistent ID, DA99, original DA97, storage and serial. Duplicate artist names or catalog collisions are rejected. Snapshot output stays empty on failure. The artist inventory is kept per connection (as zune_forge_artist's); the found artist is always read live.
+hd_art_enroll_artist|Caller must durably journal the snapshot and target GUID first. Revalidates full inventory and all exact identity fields before assigning zero DA97 once. Existing equal nonzero GUID is reused; different nonzero GUID never overwritten. Retain journal after uncertain write, stop and reconnect. Never create/delete/restore/retry, and no image/cache-success claim.
+hd_art_reindex|Issue exactly one checked CleanDataStore (0x9108) outside active catalog serving. Reports attempted, accepted, raw response, transport uncertainty and safe_to_continue. Unlike legacy finalize, operation refusal is returned as failure. No automatic retries or fallback operations; accepted does not prove cache invalidation or visible presentation.
+hd_art_ensure_artist|Reuse one matching artist with exact catalog GUID, or atomically create a fresh tagged artist after complete artist inventory. Refuses ambiguous names, GUID collisions and existing unbound/different GUIDs without writes. Result retains handle/write_attempted/created on failures; never blindly retry or delete. Requires authenticated HD and serialized ownership. Exact readback is required for success. The artist inventory is kept per connection; a reused artist's name and GUID are read live.
+hd_art_replace_plan|Read-only. Reads every object on the HD (format, parent, artist reference) and returns a serialized, CRC-checked plan for the uniquely named artist plus an album/song summary; free with free_plan. Refuses without a plan on any unreadable object, duplicate name, catalog ID in use or already on the artist, object stored inside the artist, anything but an album or MP3/WMA song referring to it, or no references. The caller must durably save the plan before the first run.
+hd_art_free_plan|Free a plan returned by replace_plan. NULL is accepted.
+hd_art_read_plan|Offline. Validate a saved plan (CRC, version, bounds, sorted unique items) and summarize it. No device access.
+hd_art_replace_run|Outside a catalog session, on the plan's Zune: re-reads everything, creates the same-named entry with the planned ID if absent (reusing one already there), then moves each planned album/song still on the old entry with readback. Stops before any write if a planned item changed or points elsewhere, or an unplanned object refers to either entry; a final scan proves every other object unchanged. Never deletes or uploads. Safe to repeat after any failure; IO_ERROR with transport_uncertain needs a reconnect first. complete with old_present: reindex, reconnect and confirm the old entry is gone (run again, or list_artists) before serving the new ID.
+hd_art_list_artists|Read-only. Every artist entry on the HD with its UTF-8 name and exact identity snapshot (catalog ID in original_da97), in handle order; any unreadable entry fails the whole list. Does not read other objects. Free with free_artists.
+hd_art_free_artists|Free a list returned by list_artists. NULL is accepted.
+hd_art_replace_plan_many|replace_plan for up to 4096 artists with one read of the HD. Each outcome carries its own status, message and plan (free each with free_plan); one artist's refusal never affects another, and an artist or catalog ID asked for twice is refused. OK when every artist was planned, PARTIAL when some were refused, IO_ERROR/CANCELLED with no plans when the HD could not be read.
+hd_art_replace_run_many|replace_run for up to 4096 saved plans with one read of the HD before the writes and one after (none when nothing needs writing). A plan that no longer matches, or two plans for the same artist, catalog ID or album, is refused before any write while the others run. The first failed write stops the batch; every unfinished artist reports IO_ERROR (CANCELLED when cancelled) and the next run finishes it. OK when every repair is complete, PARTIAL when some were refused.
 dossier|Return the running library version as a static "MAJOR.MINOR.PATCH" string built from the LIBZUNE_VERSION_* macros; never free it. Compare with the header macros to detect a mismatched runtime library.
 wiretap|Install a process-wide log callback receiving level, tag ("libzune", "ptp", "mtp", ...) and message (no tag, no newline; valid only during the call). NULL restores the default stderr sink printing "[tag] message". Called on the logging thread, possibly concurrently; it may log or replace the tap. Set before opening a device. A message already being delivered when the tap changes still reaches the old callback, so keep its ctx valid until every device is closed.
 set_chatter|Set the process-wide minimum level reaching the sink: WHISPER debug detail, TALK lifecycle (default), SHOUT retries/fallbacks, SCREAM failures, SILENT nothing. Out-of-range values are ignored. The initial level comes from ZUNE_CHATTER (whisper|talk|shout|scream|silent, any case) when set.
@@ -49,7 +61,9 @@ get_track_state|Read requested playcount/rating. 0 if at least one was read, -1 
 set_track_state|Write playcount and rating (0 neutral, 8 liked, 3 disliked). 0 if both writes succeed, -1 if either fails; partial updates are possible.
 verify|Read back size/title/artist and compare. NULL text skips that check; size 0 skips size. 0 if enabled checks pass, -1 otherwise. Does not compare file content or playback.
 rename_item|Set object Name (display title), preserving ObjectFileName. 0 success, -1 failure. Does not retag the media file.
-sync_notify|Best-effort on-device batch notification. op_kind 0 upload, 1 download; item_index is 1-based, progress fields are percentages 0..100. 0 success, -1 failure.
+sync_notify|Best-effort on-device batch notification. op_kind 0 upload, 1 download; item_index is one-based at the API; HD encodes it zero-based and Classic retains legacy wire indexing. Zero input stays zero; terminal 100/100 uses the last item position. Progress fields are percentages 0..100. 0 success, -1 failure.
+open_vault|Open the trusted sync session before a sync, as Windows does: 0xD217 read twice, the ZMDB (0x9217 [1]) read and dropped, then a repeated MTPZ handshake (a fresh 0x9214). Zune HD only; other models 0 with nothing sent. -1 when unauthenticated, inside an artwork session, closing/cancelled, or when the ZMDB read fails on the wire or the reopen fails (writes may then fail until a new breach). Opening an open vault reopens it.
+seal_vault|Close the trusted sync session after the last write (0x922F, then 0x9215). The HD then refuses writes (AccessDenied 0x200F) until open_vault or a new breach. 0 and nothing sent when no vault is open; -1 when 0x9215 is refused (the vault stays open) or the wire fails.
 probe_object|GetObjectInfo existence/size/format probe. Optional size/format outputs. 0 success, -1 failure; transport failure is not proof the object does not exist.
 probe_object_named|Object probe plus allocated ObjectFileName, when requested/available. Caller frees name. 0 success, -1 failure.
 get_item_refs|Read object reference IDs into an allocated array and count. Caller frees the array. 0 success, -1 failure.
@@ -82,11 +96,13 @@ rewire_playlist|Update playlist name and supplied membership/order. 0 success, -
 purge_playlist|Delete the playlist object, not its referenced media. 0 success, -1 failure.
 forge_album|Create an abstract music album and set supplied references. Return nonzero ID or 0. If the commit or the track references fail, the new album is deleted, 0 is returned, get_error says whether that cleanup worked and autopsy keeps the original failure. Create/reuse and link artist separately.
 rewire_album|Update album names and replace references with the supplied complete list when nonempty. Caller performs any merge. Empty input does not clear references. Name/artist failures only log warnings, so 0 does not certify metadata; -1 reports invalid device/reference failure.
-forge_artist|Reuse a live matching artist, otherwise create a zero-byte abstract artist. Return ID or 0; failed inventory blocks creation. ASCII case/outer-space matching preserves UTF-8 bytes; no duplicate cleanup.
+forge_artist|Reuse a live matching artist, otherwise create a zero-byte abstract artist. Return ID or 0; failed inventory blocks creation. ASCII case/outer-space matching preserves UTF-8 bytes; an artist whose name reads back empty never matches; no duplicate cleanup. Names are kept per connection: each call lists the artist handles and reads every name again only when that set changed or after an upload, delete, re-index or HD session.
 link_artist|Write ArtistId for an album/track. 0 success, -1 failure.
-get_albums_checked|Read a strict complete album inventory, including names, artist names and references. Return 0 including proven empty, -1 with NULL/zero outputs on any unreadable or malformed object. Caller frees successful arrays with free_albums. No USB writes.
+get_albums_checked|Read a strict album inventory, including names, artist names and references. An album whose name or artist reads back empty or not valid UTF-16 is left out (logged), so nothing is merged into it; zune_get_orphan_tracks then counts its songs as album-less. Return 0 including proven empty, -1 with NULL/zero outputs on any unreadable or malformed object or reference list. Caller frees successful arrays with free_albums. No USB writes.
 get_albums|Enumerate abstract albums, names, artists and references via MTP. Owned array/count; NULL can mean empty/error; property failures can produce incomplete records.
 free_albums|Release album array, strings and track-ID arrays returned by get_albums.
+get_orphan_tracks|Read-only list of MP3/WMA music tracks (handle schema byte 0x01) that no real album object references, for rebuilding albums after a sync stopped between uploads and album creation. References from an album object whose GetObjectInfo is refused (the HD's own Unknown Album) do not count. Album references and every album object must read completely or it returns -1 with no rows; a track whose own metadata cannot be read is left out and logged. artist/album are the track's own Artist and AlbumName properties (placeholders on the HD). Podcasts and audiobook parts are excluded. Caller frees with free_tracks; empty is 0 with NULL rows. No USB writes.
+rewire_track|Set an existing track's Genre and Track number with SetObjectPropValue; NULL/empty genre and zero track number are skipped. Returns 0 once every requested property is set, -1 with the failing property and response otherwise. Refuses a disconnecting, cancelled or uncertain device.
 get_podcast_series|Experimental complete MTP series inventory with exact feed identity. Requires successful MTPZ authentication; unauthenticated sessions fail rather than reporting an empty library. 0 success, including NULL array/count 0 when empty; -1 failure with no partial result. Use free_podcast_series. Synchronous, requiring the same serializer as all other device calls. Keel roundtrip tested; other-model acceptance pending.
 get_podcast_episodes|Read-only native schema-0x10 episode inventory from complete wildcard handles. Authenticated active Keel/Pavo/Draco sessions only. Both output pointers required; 0 success including NULL/count zero when empty, -1 failure with no partial output. Owned array and title/author/series_name strings use free_podcast_episodes. Group by series_id, never title; firmware may return empty series_name, resolved through series inventory. Exact property widths and Unicode validated, transport failures stop immediately. No writes or playback guarantees.
 get_podcast_episode_sources|Read-only complete exact feed/source episode mapping for authenticated active Keel/Pavo/Draco. Reads series once, then each distinct series folder's MP3 inventory once; validates exact series relationship, live parent/format and podcast classification. Both outputs required. 0 succeeds including NULL/count 0 when known empty; -1 unavailable, malformed or ambiguous with no partial output. Duplicate feeds, exact feed/source pairs or handles fail closed. Owned array plus UTF-8 feed_url/source_url strings use free_podcast_episode_sources. Same source URL under distinct feeds remains distinct. No title heuristics, mutations or deletion authorization. Serialize all device I/O.
@@ -113,7 +129,7 @@ arm_episode|Legacy video preparation with series/season/episode container metada
 infiltrate_legacy|Deprecated tracks/videos/photos-only ZMDB result. 0 success, -1 failure; rejects malformed databases like infiltrate. Release with free_library; prefer infiltrate.
 free_library|Release a deprecated ZuneLibrary and its owned arrays/strings.
 finalize|Issue 0x9201, 0x9108 and 0x9202 re-index-related requests. Returns -1 for NULL, otherwise 0 regardless of individual operation results. Verify persistence after device re-index.
-decode_filename|Heuristically parse series/season/episode from a path. 1 pattern found, 0 absent/invalid. Caller frees allocated series. Not an online identity resolver.
+decode_filename|Heuristically parse series/season/episode from a path. Up to three spaces, tabs, dots, underscores or dashes may separate the season from the episode ("S02 E11", "S02.E11"). 1 pattern found, 0 absent/invalid. Caller frees allocated series. Not an online identity resolver.
 snap_thumb|Use ffmpeg (ZUNE_FFMPEG/PATH) to grab a frame at 10 seconds, or from the start of a shorter clip, and scale to 200px width. 0 success, -1 failure. Input/output aliases (including symbolic and hard links) are refused without modifying either path. Otherwise an existing file at output_path is replaced, and removed on failure.
 probe|Inspect tags using native libavformat (USE_LIBAV) or the ffprobe fallback (ZUNE_FFPROBE/PATH). 0 inspected, -1 failure with zeroed output. Missing tags are not failure. Container nonblank tags precede selected-stream tags. Free an old result before reusing the struct.
 free_metadata|Free allocated fields within the caller's metadata struct, not the struct itself.
@@ -129,7 +145,19 @@ get_error|Borrowed thread-local diagnostic string, or NULL. Every call that can 
 const conventions = Object.fromEntries(`
 hd_art_validate|HD result: ZUNE_HD_ART_OK or ZUNE_HD_ART_INVALID|yes
 hd_art_serve|HD result: a ZuneHDArtStatus (negative on failure)|yes
+hd_art_serve_with|HD result: a ZuneHDArtStatus (negative on failure)|yes
+hd_art_inspect_artist|HD result: a ZuneHDArtStatus; OK with snapshot.handle zero means absent|yes
+hd_art_enroll_artist|HD result: a ZuneHDArtStatus; inspect write_attempted and transport_uncertain|yes
+hd_art_reindex|HD result: a ZuneHDArtStatus; inspect accepted and safe_to_continue|yes
 hd_art_ensure_artist|HD result: a ZuneHDArtStatus (negative on failure)|yes
+hd_art_replace_plan|HD result: a ZuneHDArtStatus; OK returns an allocated plan|yes
+hd_art_free_plan|none|no
+hd_art_read_plan|HD result: ZUNE_HD_ART_OK or ZUNE_HD_ART_INVALID|yes
+hd_art_replace_run|HD result: a ZuneHDArtStatus; inspect complete, old_present and transport_uncertain|yes
+hd_art_list_artists|HD result: a ZuneHDArtStatus; OK returns an allocated list|yes
+hd_art_free_artists|none|no
+hd_art_replace_plan_many|HD result: a ZuneHDArtStatus; each outcome has its own status and message|yes
+hd_art_replace_run_many|HD result: a ZuneHDArtStatus; each outcome has its own status, message and result|yes
 dossier|pointer: static version string, never NULL|no
 wiretap|none|no
 set_chatter|none|no
@@ -168,6 +196,8 @@ set_track_state|status|yes
 verify|status|yes
 rename_item|status|yes
 sync_notify|status|yes
+open_vault|status|yes
+seal_vault|status|yes
 probe_object|status|yes
 probe_object_named|status|yes
 get_item_refs|status|yes
@@ -205,6 +235,8 @@ link_artist|status|yes
 get_albums|pointer-or-NULL: owned array; NULL when empty or failed|yes
 get_albums_checked|status|yes
 free_albums|none|no
+get_orphan_tracks|status|yes
+rewire_track|status|yes
 get_podcast_series|status|yes
 free_podcast_series|none|no
 get_podcast_episodes|status|yes

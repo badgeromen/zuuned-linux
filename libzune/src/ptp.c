@@ -19,6 +19,7 @@
 #include "ptp.h"
 #include "bytes.h"
 #include "wiretap.h"
+#include "zmdb.h"
 
 #include <time.h>   /* clock_gettime — wire-throughput telemetry */
 
@@ -45,6 +46,24 @@
  * Data transfer: 60s (large files through USB 2.0 need time) */
 #define PTP_USB_TIMEOUT_MS       10000
 #define PTP_USB_DATA_TIMEOUT_MS  60000
+
+/* Slow operations: how long their first reply may take (ptp_reply_wait_ms).
+ * The wait runs in PTP_USB_TIMEOUT_MS slices, so a busy device is logged. */
+#define PTP_REINDEX_WAIT_MS      120000   /* CleanDataStore after many new objects */
+
+/* Containers of earlier transactions (a late response, or data that was never
+ * read), and zero-length packets, that one transaction skips before it gives
+ * up on the pipe. */
+#define PTP_STALE_LIMIT          16
+/* How far back a late answer's transaction ID may be (ptp_read_own). */
+#define PTP_STALE_WINDOW         64u
+
+/* Which response containers a read accepts as this transaction's. */
+enum {
+    PTP_MATCH_OWN = 0,      /* this transaction ID; earlier ones are skipped */
+    PTP_MATCH_STRICT = 1,   /* optional polling: exact framing, nothing skipped */
+    PTP_MATCH_ANY = 2       /* CloseSession: some devices answer with ID 0 */
+};
 
 /* PTP over USB always uses little-endian byte order; the packing helpers
  * (zune_le16, zune_put_le32, ...) come from bytes.h. */
@@ -114,6 +133,153 @@ static int ptp_usb_read(ptp_session_t *s, uint8_t *data, uint32_t len,
                          uint32_t *actual_out)
 {
     return ptp_usb_read_timeout(s, data, len, actual_out, PTP_USB_TIMEOUT_MS);
+}
+
+/* ---- Slow first replies and replies of earlier transactions ---- */
+
+/* First reply of a slow operation: longer than PTP_USB_TIMEOUT_MS, or 0 for
+ * the usual timeouts. Only these operations wait longer. */
+static uint32_t ptp_reply_wait_ms(uint16_t opcode)
+{
+    switch (opcode) {
+    case 0x9108: return PTP_REINDEX_WAIT_MS;   /* CleanDataStore */
+    case 0x9217: return ZMDB_HEADER_WAIT_MS;   /* GetZMDB: as zmdb_io.c waits */
+    default:     return 0;
+    }
+}
+
+static long long ptp_now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* A read that may wait wait_ms in all, in reads of at most slice_ms. Reads
+ * that run out their time (a busy device) are repeated; one that fails at
+ * once (stall, unplug) ends the wait. With slice_ms == wait_ms this is one
+ * ordinary read. */
+static int ptp_usb_read_wait(ptp_session_t *s, uint8_t *data, uint32_t len,
+                             uint32_t *actual_out, uint32_t wait_ms, uint32_t slice_ms)
+{
+    if (slice_ms >= wait_ms)
+        return ptp_usb_read_timeout(s, data, len, actual_out, wait_ms);
+    long long start = ptp_now_ms();
+    for (;;) {
+        long long waited = ptp_now_ms() - start;
+        uint32_t slice = slice_ms;
+        if ((long long)wait_ms - waited < (long long)slice)
+            slice = (uint32_t)((long long)wait_ms - waited);
+        long long t0 = ptp_now_ms();
+        uint32_t actual = 0;
+        if (s->usb->backend->bulk_read(s->usb, s->usb->bulk_in_ep, data, len,
+                                       &actual, slice) == ZUNE_USB_OK) {
+            if (actual_out) *actual_out = actual;
+            return 0;
+        }
+        long long now = ptp_now_ms();
+        if (now - t0 < (long long)(slice / 2) || now - start >= (long long)wait_ms) {
+            ZLOG(ZUNE_CHATTER_SCREAM, "ptp", "no answer to transaction %u after %lld s",
+                 s->transaction_id, (now - start) / 1000);
+            if (actual_out) *actual_out = 0;
+            return -1;
+        }
+        ZLOG(ZUNE_CHATTER_SHOUT, "ptp", "transaction %u: no answer after %lld s, still waiting "
+             "(up to %u s)", s->transaction_id, (now - start) / 1000, wait_ms / 1000);
+    }
+}
+
+/* 1 if a container could be another transaction's: a DATA or RESPONSE
+ * header with a code of its kind and a sane length (got bytes were read). */
+static int ptp_container_plausible(const uint8_t *buf, uint32_t got)
+{
+    uint32_t len = zune_le32(buf);
+    uint16_t type = zune_le16(buf + 4), code = zune_le16(buf + 6);
+    if (type == PTP_CT_RESPONSE)
+        return got == len && len >= PTP_CONTAINER_HDR_SIZE &&
+               len <= PTP_CONTAINER_HDR_SIZE + PTP_MAX_PARAMS * 4 && (len - 12u) % 4u == 0 &&
+               ((code & 0xF000) == 0x2000 || (code & 0xF000) == 0xA000);
+    if (type == PTP_CT_DATA)
+        return len >= PTP_CONTAINER_HDR_SIZE &&
+               ((code & 0xF000) == 0x1000 || (code & 0xF000) == 0x9000);
+    return 0;
+}
+
+/* Read and drop the rest of a skipped DATA container. */
+static int ptp_usb_discard(ptp_session_t *s, uint32_t remaining)
+{
+    uint8_t *sink = (uint8_t *)malloc(CONTEXT_BLOCK_SIZE);
+    if (!sink) return -1;
+    while (remaining > 0) {
+        uint32_t want = remaining < CONTEXT_BLOCK_SIZE ? remaining : CONTEXT_BLOCK_SIZE;
+        uint32_t got = 0;
+        if (ptp_usb_read(s, sink, want, &got) < 0 || got == 0 || got > want) {
+            free(sink);
+            return -1;
+        }
+        remaining -= got;
+    }
+    free(sink);
+    return 0;
+}
+
+/* Read the first transfer of the current transaction's next container into
+ * buf (cap bytes, at least one packet). A late answer to an earlier command
+ * would otherwise be taken as this one's, and every answer after it misread:
+ * containers of other transactions are skipped (a DATA one read to its end),
+ * and so are zero-length packets, at most PTP_STALE_LIMIT of each. A container
+ * of another transaction that is no plausible DATA or RESPONSE fails the read.
+ * Returns 0 (*got may be below 12, for the caller to report) or -1. */
+static int ptp_read_own(ptp_session_t *s, uint8_t *buf, uint32_t cap, uint32_t *got,
+                        uint32_t wait_ms, uint32_t slice_ms)
+{
+    int zlps = 0, skipped = 0;
+    for (;;) {
+        if (ptp_usb_read_wait(s, buf, cap, got, wait_ms, slice_ms) < 0)
+            return -1;
+        if (*got == 0) {
+            if (++zlps > PTP_STALE_LIMIT) {
+                ZLOG(ZUNE_CHATTER_SCREAM, "ptp", "transaction %u: only zero-length packets",
+                     s->transaction_id);
+                return -1;
+            }
+            ZLOG(ZUNE_CHATTER_WHISPER, "ptp", "swallowed device ZLP, re-reading");
+            continue;
+        }
+        if (*got < PTP_CONTAINER_HDR_SIZE || zune_le32(buf + 8) == s->transaction_id)
+            return 0;
+        uint32_t len = zune_le32(buf), tid = zune_le32(buf + 8);
+        uint16_t type = zune_le16(buf + 4), code = zune_le16(buf + 6);
+        /* Only one of our own recent earlier transactions can answer late.
+         * Any other ID (0, or one never sent) is taken as this answer, as
+         * libzune always did: the Zune 30 and HD echo every ID in the Windows
+         * captures, but a Zune 80/120 has not been checked, and some devices
+         * answer with 0 (see PTP_MATCH_ANY). OpenSession is transaction 0:
+         * anything else then is left over from an earlier session. */
+        const uint32_t behind = s->transaction_id - tid;
+        if (s->transaction_id != 0 && (tid == 0 || behind > PTP_STALE_WINDOW)) {
+            ZLOG(ZUNE_CHATTER_SHOUT, "ptp", "transaction %u: answered as transaction %u; taken "
+                 "as its answer", s->transaction_id, tid);
+            return 0;
+        }
+        if (!ptp_container_plausible(buf, *got)) {
+            ZLOG(ZUNE_CHATTER_SCREAM, "ptp", "transaction %u: unexpected container (type 0x%04X, "
+                 "code 0x%04X, transaction %u, %u bytes)", s->transaction_id, type, code, tid, *got);
+            return -1;
+        }
+        if (++skipped > PTP_STALE_LIMIT) {
+            ZLOG(ZUNE_CHATTER_SCREAM, "ptp", "transaction %u: more than %d containers of earlier "
+                 "transactions; giving up", s->transaction_id, PTP_STALE_LIMIT);
+            return -1;
+        }
+        ZLOG(ZUNE_CHATTER_SHOUT, "ptp", "transaction %u: skipped a late %s 0x%04X of transaction %u",
+             s->transaction_id, type == PTP_CT_DATA ? "data container" : "response", code, tid);
+        if (type == PTP_CT_DATA && len > *got && ptp_usb_discard(s, len - *got) < 0) {
+            ZLOG(ZUNE_CHATTER_SCREAM, "ptp", "transaction %u: the late data of transaction %u "
+                 "did not end", s->transaction_id, tid);
+            return -1;
+        }
+    }
 }
 
 /* ---- Transaction cancellation ---- */
@@ -494,7 +660,8 @@ static int ptp_send_data(ptp_session_t *s, uint16_t opcode,
  */
 static int ptp_recv_data(ptp_session_t *s, uint8_t **out_data,
                           uint32_t *out_len, int optional, uint16_t opcode,
-                          uint32_t *resp_params, int *resp_nparams)
+                          uint32_t *resp_params, int *resp_nparams,
+                          uint32_t first_wait_ms, uint32_t slice_ms)
 {
     uint8_t *first_buf = NULL;
     uint32_t first_actual = 0;
@@ -511,8 +678,12 @@ static int ptp_recv_data(ptp_session_t *s, uint8_t **out_data,
     first_buf = (uint8_t *)malloc(CONTEXT_BLOCK_SIZE);
     if (!first_buf) return -1;
 
-    /* Read first packet from bulk IN */
-    if (ptp_usb_read(s, first_buf, CONTEXT_BLOCK_SIZE, &first_actual) < 0) {
+    /* Read first packet from bulk IN. Outside optional polling (which keeps
+     * its exact framing) a late answer to an earlier command is skipped. */
+    int first_rc = optional
+        ? ptp_usb_read(s, first_buf, CONTEXT_BLOCK_SIZE, &first_actual)
+        : ptp_read_own(s, first_buf, CONTEXT_BLOCK_SIZE, &first_actual, first_wait_ms, slice_ms);
+    if (first_rc < 0) {
         free(first_buf);
         return -1;
     }
@@ -686,17 +857,27 @@ static int ptp_recv_data(ptp_session_t *s, uint8_t **out_data,
  */
 static int ptp_recv_response_timeout(ptp_session_t *s, uint16_t *out_code,
                                      uint32_t *out_params, int *out_nparams,
-                                     uint32_t timeout_ms, int strict)
+                                     uint32_t timeout_ms, uint32_t slice_ms, int match)
 {
-    uint8_t buf[PTP_CONTAINER_HDR_SIZE + PTP_MAX_PARAMS * 4];
+    /* One full packet: a late DATA container of an earlier transaction must
+     * fit the first read to be recognized and skipped. */
+    uint8_t buf[512];
     uint32_t actual = 0;
     uint32_t container_len;
     uint16_t container_type;
     uint16_t code;
+    const int strict = match == PTP_MATCH_STRICT;
 
     if (out_params && out_nparams) *out_nparams = 0;
 
-    if (ptp_usb_read_timeout(s, buf, sizeof(buf), &actual, timeout_ms) < 0) {
+    if (match == PTP_MATCH_OWN) {
+        /* Skips zero-length packets and earlier transactions' containers. */
+        if (ptp_read_own(s, buf, sizeof(buf), &actual, timeout_ms, slice_ms) < 0) {
+            if (out_code) *out_code = PTP_ERROR_IO;
+            s->last_response = PTP_ERROR_IO;
+            return -1;
+        }
+    } else if (ptp_usb_read_timeout(s, buf, sizeof(buf), &actual, timeout_ms) < 0) {
         if (out_code) *out_code = PTP_ERROR_IO;
         s->last_response = PTP_ERROR_IO;
         return -1;
@@ -710,7 +891,7 @@ static int ptp_recv_response_timeout(ptp_session_t *s, uint16_t *out_code,
      * GetObjectHandles dies 'short read (0 bytes)' → 0x02FF → dead
      * pipe whenever the handle count lands on the 512-multiple
      * boundary (deterministic Pavo breach freeze, 2026-08-31). */
-    if (actual == 0) {
+    if (actual == 0 && match != PTP_MATCH_OWN) {
         ZLOG(ZUNE_CHATTER_WHISPER, "ptp",
                 "recv_response: swallowed device ZLP, re-reading");
         if (ptp_usb_read_timeout(s, buf, sizeof(buf), &actual, timeout_ms) < 0) {
@@ -750,16 +931,17 @@ static int ptp_recv_response_timeout(ptp_session_t *s, uint16_t *out_code,
     }
 
     if (strict && (container_len != actual || container_len < 12u ||
-        container_len > sizeof(buf) || (container_len - 12u) % 4u ||
+        container_len > PTP_CONTAINER_HDR_SIZE + PTP_MAX_PARAMS * 4 || (container_len - 12u) % 4u ||
         zune_le32(buf + 8) != s->transaction_id)) {
         if (out_code) *out_code = PTP_ERROR_IO;
         s->last_response = PTP_ERROR_IO;
         return -1;
     }
 
-    /* Extract response parameters */
+    /* Extract response parameters (only bytes that arrived) */
     if (out_params && out_nparams && container_len > PTP_CONTAINER_HDR_SIZE) {
-        int nparam = (int)(container_len - PTP_CONTAINER_HDR_SIZE) / 4;
+        uint32_t have = container_len < actual ? container_len : actual;
+        int nparam = (int)(have - PTP_CONTAINER_HDR_SIZE) / 4;
         if (nparam > PTP_MAX_PARAMS) nparam = PTP_MAX_PARAMS;
         for (int i = 0; i < nparam; i++) {
             out_params[i] = zune_le32(buf + PTP_CONTAINER_HDR_SIZE + i * 4);
@@ -783,7 +965,15 @@ static int ptp_recv_response(ptp_session_t *s, uint16_t *out_code,
                              uint32_t *out_params, int *out_nparams)
 {
     return ptp_recv_response_timeout(s, out_code, out_params, out_nparams,
-                                     PTP_USB_TIMEOUT_MS, 0);
+                                     PTP_USB_TIMEOUT_MS, PTP_USB_TIMEOUT_MS, PTP_MATCH_OWN);
+}
+
+/* CloseSession's answer: libgphoto2 notes devices that answer it with
+ * transaction ID 0, so any ID is accepted. */
+static int ptp_recv_close_response(ptp_session_t *s, uint16_t *out_code)
+{
+    return ptp_recv_response_timeout(s, out_code, NULL, NULL,
+                                     PTP_USB_TIMEOUT_MS, PTP_USB_TIMEOUT_MS, PTP_MATCH_ANY);
 }
 
 /* ===================================================================
@@ -849,7 +1039,7 @@ int ptp_open_session(ptp_session_t *s)
             ZLOG(ZUNE_CHATTER_SHOUT, "ptp", "InvalidParameter — closing stale session and retrying");
             s->transaction_id++;
             ptp_send_command(s, PTP_OC_CloseSession, NULL, 0);
-            ptp_recv_response(s, NULL, NULL, NULL); /* ignore response */
+            ptp_recv_close_response(s, NULL); /* ignore response */
 
             /* Retry OpenSession */
             s->session_id = 1;
@@ -891,7 +1081,7 @@ int ptp_close_session(ptp_session_t *s)
         return -1;
     }
 
-    ret = ptp_recv_response(s, &response_code, NULL, NULL);
+    ret = ptp_recv_close_response(s, &response_code);
     if (ret < 0) {
         ZLOG(ZUNE_CHATTER_SCREAM, "ptp", "close_session: failed with response 0x%04X",
                 response_code);
@@ -967,13 +1157,18 @@ static int ptp_transaction_with(ptp_session_t *s,
     }
 
     const int optional = flags == PTP_DP_GETDATA_OPTIONAL;
+    /* A slow operation's first reply (its data, or its response when it has
+     * no data phase) may take longer; the wait runs in ordinary slices. */
+    const uint32_t slow_wait = ptp_reply_wait_ms(opcode);
 
     if (flags & PTP_DP_GETDATA) {
         uint8_t *data = NULL;
         uint32_t len = 0;
 
         int recv_ret = ptp_recv_data(s, &data, &len, optional, opcode,
-                                     resp_params, resp_nparams);
+                                     resp_params, resp_nparams,
+                                     slow_wait ? slow_wait : PTP_USB_TIMEOUT_MS,
+                                     PTP_USB_TIMEOUT_MS);
         if (recv_ret == -2) {
             /* Device sent RESPONSE instead of DATA — data phase was skipped.
              * The response was already consumed by recv_data (which recorded
@@ -1000,10 +1195,15 @@ static int ptp_transaction_with(ptp_session_t *s,
      * payload (flash write / HDD spin-up) before it answers — wire captures
      * show 3.5 s for a 44.8 MB payload, scaling with size. Use the data
      * timeout there; the 10 s command timeout stays for everything else. */
+    uint32_t wait_ms = (flags & PTP_DP_SENDDATA) ? PTP_USB_DATA_TIMEOUT_MS : PTP_USB_TIMEOUT_MS;
+    uint32_t slice_ms = wait_ms;
+    if (slow_wait && !(flags & (PTP_DP_SENDDATA | PTP_DP_GETDATA))) {
+        wait_ms = slow_wait;
+        slice_ms = PTP_USB_TIMEOUT_MS;
+    }
     ret = ptp_recv_response_timeout(s, &resp_code, resp_params, resp_nparams,
-                                    (flags & PTP_DP_SENDDATA)
-                                        ? PTP_USB_DATA_TIMEOUT_MS
-                                        : PTP_USB_TIMEOUT_MS, optional);
+                                    wait_ms, slice_ms,
+                                    optional ? PTP_MATCH_STRICT : PTP_MATCH_OWN);
     if (response_code) *response_code = resp_code;
 
     if (ret < 0 && resp_code != PTP_RC_OK) {

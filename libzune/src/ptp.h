@@ -82,6 +82,7 @@ extern "C" {
 #define MTP_OC_WMDRMPD_SendWMDRMPDAppRequest            0x9212
 #define MTP_OC_WMDRMPD_GetWMDRMPDAppResponse            0x9213
 #define MTP_OC_WMDRMPD_EnableTrustedFilesOperations     0x9214
+#define MTP_OC_WMDRMPD_DisableTrustedFilesOperations    0x9215
 #define MTP_OC_WMDRMPD_EndTrustedAppSession             0x9216
 
 /* ===================================================================
@@ -286,6 +287,12 @@ int ptp_close_session(ptp_session_t *s);
  *   resp_nparams:   [out] number of response params received (may be NULL)
  *
  * Returns 0 on success (PTP_RC_OK received), -1 on transport or protocol error.
+ *
+ * Every DATA and RESPONSE container read must carry this transaction's ID.
+ * Containers of earlier transactions (an answer that came after its read gave
+ * up) are skipped, a DATA one read to its end, at most 16 per transaction;
+ * optional polling keeps its exact framing instead. CleanDataStore (0x9108)
+ * and GetZMDB (0x9217) wait up to 120 s and 60 s for their first reply.
  */
 int ptp_transaction(ptp_session_t *s,
                     uint16_t opcode,

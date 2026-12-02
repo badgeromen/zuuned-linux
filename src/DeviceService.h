@@ -47,12 +47,15 @@ class DeviceService : public QObject {
     // "Zune" in the UI (design contract).
     Q_PROPERTY(QString modelName READ modelName NOTIFY stateChanged)
     Q_PROPERTY(int battery READ battery NOTIFY stateChanged)
-    Q_PROPERTY(double capacityGB READ capacityGB NOTIFY stateChanged)
-    Q_PROPERTY(double freeGB READ freeGB NOTIFY stateChanged)
+    // Storage, the music index and the video/photo lists have signals of
+    // their own: a sync changes them once per file, and every stateChanged
+    // re-ran each binding on DeviceService (library album badges included).
+    Q_PROPERTY(double capacityGB READ capacityGB NOTIFY storageChanged)
+    Q_PROPERTY(double freeGB READ freeGB NOTIFY storageChanged)
     // Storage breakdown (stats tab): summed from the ZMDB scan.
-    Q_PROPERTY(double musicGB READ musicGB NOTIFY stateChanged)
-    Q_PROPERTY(double videoGB READ videoGB NOTIFY stateChanged)
-    Q_PROPERTY(double photoGB READ photoGB NOTIFY stateChanged)
+    Q_PROPERTY(double musicGB READ musicGB NOTIFY storageChanged)
+    Q_PROPERTY(double videoGB READ videoGB NOTIFY storageChanged)
+    Q_PROPERTY(double photoGB READ photoGB NOTIFY storageChanged)
     // Purge (device delete) live state — drives the "deleting N of M…"
     // indicator so a multi-item delete reads as work, not a freeze.
     Q_PROPERTY(bool purging READ purging NOTIFY purgeChanged)
@@ -66,14 +69,22 @@ class DeviceService : public QObject {
     Q_PROPERTY(int pullTotal READ pullTotal NOTIFY pullChanged)
     Q_PROPERTY(QString pullNoun READ pullNoun NOTIFY pullChanged)
     Q_PROPERTY(TrackModel *tracks READ tracks CONSTANT)
-    Q_PROPERTY(int trackCount READ trackCount NOTIFY stateChanged)
+    Q_PROPERTY(int trackCount READ trackCount NOTIFY musicLibraryChanged)
+    // Songs on the Zune that no album object lists (connect-time count from
+    // the album enumeration), left by a sync that stopped before its album
+    // step. A sync rebuilds their albums after a strict check of its own.
+    Q_PROPERTY(int albumRepairHint READ albumRepairHint NOTIFY stateChanged)
+    // A device operation that closing the app would cut short (connecting,
+    // deleting, copying off the Zune, reading spoken media, ejecting).
+    // Syncs are SyncEngine.isSyncing.
+    Q_PROPERTY(bool deviceWorkActive READ deviceWorkActive NOTIFY deviceWorkChanged)
     Q_PROPERTY(int albumCount READ albumCount NOTIFY stateChanged)
     Q_PROPERTY(int artistCount READ artistCount NOTIFY stateChanged)
     Q_PROPERTY(QVariantList artistsList READ artistsList NOTIFY stateChanged)
     Q_PROPERTY(QVariantList albumsList READ albumsList NOTIFY stateChanged)
     Q_PROPERTY(QVariantList genresList READ genresList NOTIFY stateChanged)
-    Q_PROPERTY(QVariantList videosList READ videosList NOTIFY stateChanged)
-    Q_PROPERTY(QVariantList photosList READ photosList NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList videosList READ videosList NOTIFY videosListChanged)
+    Q_PROPERTY(QVariantList photosList READ photosList NOTIFY photosListChanged)
     // Device photo folder-albums [{itemId, name}] from the ZMDB scan.
     Q_PROPERTY(QVariantList photoAlbumsList READ photoAlbumsList NOTIFY stateChanged)
     Q_PROPERTY(QVariantList playlistsList READ playlistsList NOTIFY stateChanged)
@@ -86,12 +97,12 @@ class DeviceService : public QObject {
     // itemId (as string key) → "file://..." for fetched album art.
     Q_PROPERTY(QVariantMap artPaths READ artPaths NOTIFY artChanged)
     // lower(artist\talbum\ttitle) → true, for on-device badges + dedup
-    Q_PROPERTY(QVariantMap onDeviceKeys READ onDeviceKeys NOTIFY stateChanged)
-    Q_PROPERTY(quint64 musicIdentityRevision READ musicIdentityRevision NOTIFY stateChanged)
+    Q_PROPERTY(QVariantMap onDeviceKeys READ onDeviceKeys NOTIFY musicLibraryChanged)
+    Q_PROPERTY(quint64 musicIdentityRevision READ musicIdentityRevision NOTIFY musicLibraryChanged)
     // lower(filename stem) → true. Photos are re-armed to .jpg on the
     // way to the device, so badges/dedup match on the extensionless
     // stem, never the full filename.
-    Q_PROPERTY(QVariantMap photoOnDeviceKeys READ photoOnDeviceKeys NOTIFY stateChanged)
+    Q_PROPERTY(QVariantMap photoOnDeviceKeys READ photoOnDeviceKeys NOTIFY photosListChanged)
     // Staged connection progress (mac connectionStage/Progress) + a
     // distinct error slot the status string can't express.
     Q_PROPERTY(QString connectionStage READ connectionStage NOTIFY stateChanged)
@@ -111,6 +122,10 @@ public:
     ~DeviceService() override;
 
     bool connected() const { return m_connected; }
+    int albumRepairHint() const { return m_albumRepairHint; }
+    bool deviceWorkActive() const {
+        return m_busy || m_purging || m_pulling || m_ejecting || m_spokenMediaLoading;
+    }
     bool busy() const { return m_busy || m_spokenMediaLoading || m_purging; }
     void setSyncActive(bool active);
     bool devicePresent() const { return m_devicePresent; }
@@ -169,7 +184,7 @@ public:
         if (bytes <= 0)
             return;
         m_freeGB = qMax(0.0, m_freeGB - bytes / 1e9);
-        emit stateChanged();
+        emit storageChanged();
     }
     // W3: the inverse — a purge just freed space. The device won't
     // report the new free number until its CleanDataStore re-index
@@ -179,7 +194,7 @@ public:
         if (bytes <= 0)
             return;
         m_freeGB = qMin(m_capacityGB, m_freeGB + bytes / 1e9);
-        emit stateChanged();
+        emit storageChanged();
     }
     // Re-read capacity/free from the DEVICE (ground truth). Fired after
     // purges and completed syncs — local accounting only ever
@@ -256,7 +271,8 @@ public:
     // Sync engine callback: a photo just landed — badges + dedup stay
     // fresh mid-session.
     void noteSyncedPhoto(const QString &name);
-    // Sync engine callback: a track just landed on the device.
+    // Sync engine callback: a track just landed on the device. Adds it to
+    // the music index (no full rebuild) and emits musicLibraryChanged only.
     void noteSyncedTrack(const QString &title, const QString &artist,
                          const QString &album, quint32 itemId, int discNumber = 0,
                          int trackNumber = 0, int durationMs = 0);
@@ -326,12 +342,20 @@ signals:
     void workerPurgeInterruptedObject(const QVariantMap &record);
     void interruptedObjectPurged(const QString &token, bool ok);
     void stateChanged();
+    // Capacity/free space (and the HD storage breakdown) changed.
+    void storageChanged();
+    // Device tracks, their count or the on-device music index changed.
+    void musicLibraryChanged();
+    void videosListChanged();
+    // photosList or photoOnDeviceKeys changed.
+    void photosListChanged();
     void spokenMediaChanged();
     void workerReadSpokenMedia(quint64 generation, quint64 request, const QString &serial);
     void workerPurgeSpokenItems(quint64 generation, quint64 request, const QString &serial,
                                 const QString &kind, const QVariantList &rows);
     void purgeChanged();
     void pullChanged();
+    void deviceWorkChanged();
     // A one-line pull result for the toast host (completion, or the
     // "you already own all of these" no-op case).
     void pullToast(const QString &message);
@@ -342,6 +366,7 @@ signals:
 
     // Internal → worker (queued). Not for QML.
     void workerFinalize();
+    void workerSealVault();
     void workerBreach();
     void workerSever();
     void workerGrabArt(quint32 itemId, const QString &cachePath);
@@ -410,6 +435,7 @@ private:
     void notePullDone(bool ok);   // one extract finished (import path)
     TrackModel m_tracks;
     int m_trackCount = 0, m_albumCount = 0, m_artistCount = 0;
+    int m_albumRepairHint = 0;
     QVariantList m_artistsList, m_albumsList, m_genresList;
     QVariantList m_videosList, m_photosList, m_playlistsList;
     QVariantList m_photoAlbumsList;
@@ -436,6 +462,10 @@ private:
     quint64 m_musicIdentityRevision = 0;
     QVariantMap m_photoOnDeviceKeys;
     void rebuildOnDeviceKeys();
+    // Adds one device track to the music index and its compatibility key.
+    void indexDeviceTrack(const TrackRow &row);
+    // Every data signal, for connects, disconnects and deletions.
+    void emitDeviceDataChanged();
     QString m_connectionStage;
     double m_connectionProgress = 0;
     QString m_connectionError;

@@ -1,5 +1,6 @@
 #include "library/LibraryDb.h"
 #include "library/AudioCopyFingerprint.h"
+#include "library/AudioHeader.h"
 #include "library/LibraryScanner.h"
 #include "library/LocalTrackModel.h"
 #include "sync/SyncQueueModel.h"
@@ -217,7 +218,7 @@ int main(int argc, char **argv) {
     db.setCollectionCustomization("album", artKey, {}, artPath);
     scanner.scan();
     const auto repaired = rows();
-    check(repaired[worldFile].title == "World" && repaired[worldFile].album == "World 2" && repaired[worldFile].probeVersion == 1,
+    check(repaired[worldFile].title == "World" && repaired[worldFile].album == "World 2" && repaired[worldFile].probeVersion == 2,
           "parser-version repair benefits existing automatic metadata without requiring changed files");
     const auto preserved = repaired[editedFile];
     check(preserved.title == "My title" && preserved.artist == "My artist" && preserved.albumartist == "My owner"
@@ -429,6 +430,92 @@ int main(int argc, char **argv) {
     scanner.scan();
     check(rows()[duplicateA].audioFingerprint.isEmpty() && !rows()[duplicateB].audioFingerprint.isEmpty()
           && committed > 0, "missing preferred source loses copy evidence and refreshes the library");
+
+    // ── Damaged files: the start of real audio overwritten, as a failing
+    // share left one album's FLACs. FFmpeg still opens them by extension
+    // and decodes from the first frame it finds; they are never songs. ──
+    auto overwriteStart = [](const QString &file, qint64 bytes) {
+        QFile f(file);
+        if (!f.open(QIODevice::ReadWrite)) return false;
+        const QByteArray zeros(int(qMin(bytes, f.size())), '\0');
+        return f.write(zeros) == zeros.size();
+    };
+    auto failure = [&](const QString &file) {
+        for (const auto &row : db.musicProbeFailures())
+            if (row.toMap().value("filepath").toString() == file) return row.toMap();
+        return QVariantMap{};
+    };
+    const QString zeroed = audio("Damaged/zeroed.flac", base("Zeroed"));
+    const QString accepted = audio("Damaged/accepted.flac", base("Accepted before"));
+    const QString rewritten = audio("Damaged/rewritten.flac", base("Rewritten"));
+    if (!overwriteStart(zeroed, 4096)) return 2;
+    scanner.scan();
+    check(!rows().contains(zeroed) && failure(zeroed).value("damaged").toBool()
+          && AudioHeader::isDamageReason(failure(zeroed).value("error").toString()),
+          "a FLAC whose start is overwritten never becomes a song and is listed as damaged");
+    check(rows().contains(accepted) && rows().contains(rewritten), "intact neighbours import normally");
+    // An older parser accepted a damaged file: same stats, old version.
+    if (!overwriteStart(accepted, 4096)) return 2;
+    struct stat damagedStat {};
+    ::stat(QFile::encodeName(accepted).constData(), &damagedStat);
+    const auto stampSql = QStringLiteral("UPDATE tracks SET filesize=%1,probe_mtime_ns=%2,probe_ctime_ns=%3,probe_version=1 WHERE filepath='%4';")
+        .arg(qint64(damagedStat.st_size))
+        .arg(qint64(damagedStat.st_mtim.tv_sec) * 1000000000LL + damagedStat.st_mtim.tv_nsec)
+        .arg(qint64(damagedStat.st_ctim.tv_sec) * 1000000000LL + damagedStat.st_ctim.tv_nsec)
+        .arg(accepted);
+    sqlite3 *stamp = nullptr; sqlite3_open(path.toUtf8().constData(), &stamp);
+    sql(stamp, stampSql.toUtf8().constData()); sqlite3_close(stamp);
+    // A song rewritten in place may be caught mid-write: its stats changed.
+    const auto keptSong = rows()[rewritten];
+    if (!overwriteStart(rewritten, 4096)) return 2;
+    scanner.scan();
+    check(!rows().contains(accepted) && failure(accepted).value("damaged").toBool(),
+          "an unchanged song that an older parser accepted is removed once found damaged");
+    check(rows().contains(rewritten) && rows()[rewritten].title == keptSong.title
+          && failure(rewritten).value("damaged").toBool(),
+          "a song whose file changed into damage keeps its entry (a rewrite may be in progress) and is flagged");
+    check(!AudioHeader::damageReason(rewritten, 3000).isEmpty() && !AudioHeader::damageReason(zeroed, 3000).isEmpty(),
+          "sync preparation refuses both damaged files, whatever the library holds");
+    audio("Damaged/accepted.flac", base("Accepted before"));
+    scanner.scan();
+    check(rows().contains(accepted) && failure(accepted).isEmpty(), "a replaced damaged file comes back as a song");
+    // A row from before probe fingerprints: zero stamps, only size and mtime.
+    const QString legacySong = audio("Damaged/legacy.flac", base("Legacy import"));
+    scanner.scan();
+    if (!overwriteStart(legacySong, 4096)) return 2;
+    struct stat legacyStat {};
+    ::stat(QFile::encodeName(legacySong).constData(), &legacyStat);
+    const auto legacySql = QStringLiteral("UPDATE tracks SET filesize=%1,mtime=%2,probe_mtime_ns=0,probe_ctime_ns=0,probe_version=0 WHERE filepath='%3';")
+        .arg(qint64(legacyStat.st_size)).arg(qint64(legacyStat.st_mtim.tv_sec)).arg(legacySong);
+    sqlite3 *old = nullptr; sqlite3_open(path.toUtf8().constData(), &old);
+    sql(old, legacySql.toUtf8().constData()); sqlite3_close(old);
+    scanner.scan();
+    check(!rows().contains(legacySong) && failure(legacySong).value("damaged").toBool(),
+          "a damaged song from before probe fingerprints is removed when its size and mtime are unchanged");
+
+    // The header check itself, on real FFmpeg output of every imported codec.
+    bool intact = true;
+    for (const auto &ext : {QStringLiteral("flac"), QStringLiteral("mp3"), QStringLiteral("m4a"), QStringLiteral("ogg"),
+                            QStringLiteral("opus"), QStringLiteral("wav"), QStringLiteral("wma")}) {
+        const QString file = audio("Header/intact." + ext, base("Header " + ext));
+        if (!AudioHeader::damageReason(file, 100).isEmpty()) { intact = false; printf("  refused intact .%s\n", qPrintable(ext)); }
+    }
+    check(intact, "intact FLAC MP3 M4A Ogg Opus WAV and WMA files all pass the header check");
+    const QString junkMp3 = music + "/Header/junk-prefix.mp3";
+    {
+        QFile source(music + "/Header/intact.mp3"); source.open(QIODevice::ReadOnly);
+        QByteArray bytes = source.readAll();
+        const qsizetype skip = bytes.startsWith("ID3") ? 10 + ((uchar(bytes[6]) & 0x7F) << 21 | (uchar(bytes[7]) & 0x7F) << 14
+                                                        | (uchar(bytes[8]) & 0x7F) << 7 | (uchar(bytes[9]) & 0x7F)) : 0;
+        write(junkMp3, QByteArray(700, 'x') + bytes.mid(skip));
+    }
+    check(AudioHeader::damageReason(junkMp3, 100).isEmpty() && !AudioHeader::damageReason(junkMp3, 0).isEmpty(),
+          "an MP3 with junk before its first frame still plays when the probe found a duration");
+    const QString empty = music + "/Header/empty.flac";
+    write(empty, "");
+    check(AudioHeader::damageReason(empty, 0).startsWith("This file is empty")
+          && AudioHeader::damageReason(music + "/Header/missing.flac", 0).isEmpty(),
+          "an empty file is damaged; an unreadable one is not judged (the probe reports it)");
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

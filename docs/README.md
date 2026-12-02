@@ -57,7 +57,11 @@ for an older migrated executable. Preserve the recorded provenance limitations.
   [compact playback layout and dismissal](PLAYER_LAYOUT_AUDIT_2026-10-12.md).
 - Maintenance: [cleanup record](CODEBASE_CLEANUP.md), [feature scope](FEATURE_COMPLETION.md),
   [port plan](PORT_PLAN.md).
-- Spoken media implementation and remaining hardware gates: [podcasts, audiobooks and deferred HD artist backgrounds](SPOKEN_MEDIA_AND_DEVICE_ART.md).
+- Spoken media implementation and remaining hardware gates: [podcasts, audiobooks and device covers](SPOKEN_MEDIA_AND_DEVICE_ART.md).
+- Zune HD artist pictures (Now Playing backgrounds, delivered during music
+  sync; development branch, not in a release yet): [design, hardware evidence
+  and limits](HD_NOW_PLAYING_ART.md); library side: [HD artist-content C
+  API](../libzune/docs/HD_ARTWORK_API.md).
 - Library usage: [podcast integration and audiobook status](../libzune/docs/SPOKEN_MEDIA.md).
 - Device spoken browser: [inventory, selection and removal verification](../tests/device-spoken/README.md).
 - Starred podcast queueing: [automatic selection and connection guards](SPOKEN_MEDIA_AND_DEVICE_ART.md#october-10-starred-podcast-queue-automation).

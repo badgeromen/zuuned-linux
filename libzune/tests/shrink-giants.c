@@ -1,7 +1,8 @@
 /* T3.7: the split functions and consolidated helpers keep their behavior.
  * zune_decode_filename (now one scanner plus a pattern table) must return
  * exactly what the 0.3.0 seven-block implementation returned for every name
- * below: the table was produced by that implementation. Also checks the
+ * below: the table was produced by that implementation, except for the one
+ * marked entry a season/episode separator now changes. Also checks the
  * shared little-endian and file-name helpers, and that season and episode
  * numbers too large for an int are refused instead of overflowing (the
  * scanner's signed overflow aborts this UBSan build on the old code).
@@ -39,7 +40,9 @@ static const struct {
     { "Doctor Who (2005) - Extras S01E05.mkv", 1, "Doctor Who (2005)", 0, 5 },
     { "S10E100 Big Season.mkv", 1, "Unknown Series", 10, 100 },
     { "Show S01E01E02 Double.mkv", 1, "Show", 1, 1 },
-    { "Show S1 E1.mkv", 1, "Show S1", 1, 1 },
+    /* The one intended change since 0.3.0 (was "Show S1", 1, 1): a space may
+     * separate season and episode; see the separators table below. */
+    { "Show S1 E1.mkv", 1, "Show", 1, 1 },
     { "Show Season 1 Episode 2.mkv", 1, "Show Season 1", 1, 2 },
     { "SomethingS01E05.mkv", 1, "Something", 1, 5 },
     { "Mass Effect S3.mkv", 0, NULL, 1, 0 },
@@ -196,6 +199,55 @@ static void decode_bounds(void) {
           "season and episode numbers beyond an int are refused, INT_MAX still decodes");
 }
 
+/* A season and its episode may be separated by up to three spaces, tabs,
+ * dots, underscores or dashes. Before, "S02 E11" decoded as season 1 (the
+ * episode-only " E11" pattern), so every season of a show filed as season 1. */
+static const struct {
+    const char *path;
+    int ret;
+    const char *series;
+    int season, episode;
+} separators[] = {
+    { "/media/TV/Show/Season 2/S02 E11 - Title (Pt. 1).mp4", 1, "Show", 2, 11 },
+    { "/media/TV/Show/Season 5/S05 E52 - Title.mp4", 1, "Show", 5, 52 },
+    { "Show S02 E03.mkv", 1, "Show", 2, 3 },
+    { "Show S02.E03.mkv", 1, "Show", 2, 3 },
+    { "Show_S02_E03.mkv", 1, "Show", 2, 3 },
+    { "Show S02-E03.mkv", 1, "Show", 2, 3 },
+    { "Show - S02 - E03 - Title.mkv", 1, "Show", 2, 3 },
+    { "Show S2\tE3.mkv", 1, "Show", 2, 3 },
+    { "show s10 e100.mkv", 1, "show", 10, 100 },
+    { "Show S02 E01 E02 Double.mkv", 1, "Show", 2, 1 },
+    /* More than three separators is not one SxxExx: the " E03" episode-only
+     * pattern still applies, as before. */
+    { "Show S02 -  E03.mkv", 1, "Show S02", 1, 3 },
+    /* A season with no E after it is not an episode. */
+    { "Show S2 Episode 3.mkv", 1, "Show S2", 1, 3 },
+    { "Mass Effect S3 Edition.mkv", 0, NULL, 1, 0 },
+    { "Show S02 Extra.mkv", 0, NULL, 1, 0 },
+};
+
+static void decode_separators(void) {
+    int same = 0;
+    for (size_t i = 0; i < sizeof(separators) / sizeof(separators[0]); i++) {
+        char *series = NULL;
+        int season = -7, episode = -7;
+        int ret = zune_decode_filename(separators[i].path, &series, &season, &episode);
+        int ok = ret == separators[i].ret && season == separators[i].season &&
+                 episode == separators[i].episode &&
+                 (separators[i].series ? series && !strcmp(series, separators[i].series) : !series);
+        if (!ok)
+            printf("FAIL: \"%s\" -> %d|%s|%d|%d\n", separators[i].path, ret,
+                   series ? series : "(null)", season, episode);
+        same += ok;
+        free(series);
+    }
+    char label[96];
+    snprintf(label, sizeof(label), "a separator between season and episode decodes on %d names",
+             (int)(sizeof(separators) / sizeof(separators[0])));
+    check(same == (int)(sizeof(separators) / sizeof(separators[0])), label);
+}
+
 static void bytes(void) {
     uint8_t b[8];
     zune_put_le16(b, 0xBEEF);
@@ -234,6 +286,7 @@ int main(void) {
     zune_set_chatter(ZUNE_CHATTER_SILENT);
     decode_golden();
     decode_bounds();
+    decode_separators();
     bytes();
     names();
     printf("Shrink giants: %d checks, %d failures; no USB\n", checks, failures);

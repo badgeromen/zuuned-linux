@@ -2,6 +2,8 @@ pragma Singleton
 import QtQuick
 QtObject {
     property bool devicePresent: false
+    // Main.qml's quit guard and update restart read it (tests/auto-update).
+    property bool deviceWorkActive: false
     property bool connected: false
     property var podcastEpisodesList: []
     property var podcastStatuses: ({})

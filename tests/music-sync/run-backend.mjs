@@ -61,14 +61,19 @@ try {
         else linkArgs.push(arg);
     }
     if (!replacedMain) throw new Error('Could not identify the app main object');
+    // The worker's song send runs against wrapped libzune calls: no USB.
+    for (const name of ['zune_smuggle_track_ex', 'zune_verify', 'zune_autopsy', 'zune_is_aborted', 'zune_clear_abort'])
+        linkArgs.push('-Wl,--wrap=' + name);
     command(link[0], linkArgs);
     const env = { ...process.env, MUSIC_SYNC_TEST_ROOT: root,
         XDG_CONFIG_HOME: join(root, 'config'), XDG_DATA_HOME: join(root, 'data'),
         XDG_CACHE_HOME: join(root, 'cache'), XDG_RUNTIME_DIR: join(root, 'runtime'),
-        QT_QPA_PLATFORM: 'offscreen', QT_QPA_PLATFORMTHEME: '', ZUUNED_MPV_AO: 'null' };
+        QT_QPA_PLATFORM: 'offscreen', QT_QPA_PLATFORMTHEME: '', ZUUNED_MPV_AO: 'null',
+        // Retag temporaries stay in the fixture; no logind inhibitor is taken.
+        TMPDIR: root, ZUUNED_SLEEP_INHIBIT: 'off' };
     for (const dir of ['config', 'data', 'cache', 'runtime'])
         mkdirSync(join(root, dir), { mode: 0o700 });
-    process.stdout.write(command(executable, [], { env, timeout: 30000 }));
+    process.stdout.write(command(executable, [], { env, timeout: 90000 }));
 } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

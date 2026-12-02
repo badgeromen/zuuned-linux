@@ -1,11 +1,15 @@
 #include "SyncEngine.h"
+#include "AlbumRepairJournal.h"
 #include "RecoveryIdentity.h"
+#include "SleepInhibitor.h"
 
 #include "../DeviceService.h"
 #include "../LibraryService.h"
 #include "../library/VideoBrowserModel.h"
 #include "../library/VideoNaming.h"
 #include "../library/VideoIdentity.h"
+#include "../library/AudioHeader.h"
+#include "../artwork/HdArtworkRecords.h"
 #include "../DeviceWorker.h"
 
 #include <QDateTime>
@@ -19,6 +23,7 @@
 #include <QCryptographicHash>
 #include <QTemporaryFile>
 #include <QFileInfo>
+#include <QMetaMethod>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSettings>
@@ -26,9 +31,14 @@
 #include <QUuid>
 #include <QtConcurrent/QtConcurrent>
 
+#include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <unistd.h>
 
 extern "C" {
 #include "libav_transcode.h"
@@ -269,6 +279,45 @@ qint64 SyncEngine::estimateTrackBytes(int durationMs, qint64 sourceBytes) {
     return qint64(durationMs / 1000.0 * 40000.0) + 1000 * 1000;
 }
 
+qint64 SyncEngine::estimateMusicBytes(int durationMs, qint64 sourceBytes,
+                                      const QString &filepath) {
+    // The retagged ID3v2.3 tag, or the transcode's text-only tag. Cover art
+    // already in an MP3 is part of its size.
+    constexpr qint64 tagRoom = 64 * 1024;
+    // The sync sniffs the bytes (a WMA named .mp3 is transcoded); the queue
+    // goes by the name. Running out of room stops the sync cleanly.
+    if (sourceBytes > 0 && filepath.endsWith(QLatin1String(".mp3"), Qt::CaseInsensitive))
+        return sourceBytes + tagRoom;
+    if (durationMs > 0)
+        return qint64(durationMs / 1000.0 * 40000.0) + tagRoom;   // 320 kbps CBR
+    return sourceBytes > 0 ? sourceBytes + tagRoom : qint64(10) * 1000 * 1000;
+}
+
+int SyncEngine::sweepStaleTemps(const QString &directory) {
+    QString dir = directory;
+    if (dir.isEmpty()) {
+        const QByteArray env = qgetenv("TMPDIR");
+        dir = env.startsWith('/') ? QString::fromLocal8Bit(env) : QStringLiteral("/tmp");
+    }
+    // libav_transcode.c / id3_rewrite.c: zuuned_<audio|retag>_<name>_<pid>_<n>.<ext>
+    static const QRegularExpression pattern(QStringLiteral("^zuuned_(?:audio|retag)_.*_(\\d+)_\\d+\\.[A-Za-z0-9]+$"));
+    int removed = 0;
+    const auto files = QDir(dir).entryInfoList({QStringLiteral("zuuned_audio_*"), QStringLiteral("zuuned_retag_*")},
+                                               QDir::Files | QDir::NoSymLinks | QDir::Hidden);
+    for (const QFileInfo &info : files) {
+        if (info.ownerId() != uint(::getuid())) continue;
+        const auto match = pattern.match(info.fileName());
+        if (!match.hasMatch()) continue;
+        bool numeric = false;
+        const qint64 pid = match.captured(1).toLongLong(&numeric);
+        if (!numeric || pid <= 0 || pid > INT_MAX || pid == qint64(::getpid())) continue;
+        // Still running (or not ours to ask about): keep it.
+        if (::kill(pid_t(pid), 0) == 0 || errno == EPERM) continue;
+        if (QFile::remove(info.absoluteFilePath())) ++removed;
+    }
+    return removed;
+}
+
 namespace {
 // After any ID3v2 tags (synchsafe size, plus a footer when flagged) and the
 // zero padding that may follow them, the audio must start with an MPEG frame
@@ -327,9 +376,15 @@ bool SyncEngine::sniffIsMp3(const QString &path) {
 SyncEngine::~SyncEngine() {
     m_bookPreparationCancel->store(true);
     cleanupCurrentTemp(QString());
+    releaseSleep();
 }
 
 SyncEngine::SyncEngine(QObject *parent) : QObject(parent) {
+    // Finalize and the sync session's close normally end with the worker's
+    // sever; never keep the computer awake longer than this after a sync.
+    m_sleepFallback.setSingleShot(true);
+    m_sleepFallback.setInterval(10 * 60 * 1000);
+    connect(&m_sleepFallback, &QTimer::timeout, this, [this] { if (!m_isSyncing) releaseSleep(); });
     m_spacing.setSingleShot(true);
     m_spacing.setInterval(200);   // Zune firmware breathing room (mac)
     connect(&m_spacing, &QTimer::timeout, this, [this] {
@@ -424,6 +479,44 @@ static QString humanAutopsy(const QString &a) {
     return a.isEmpty() ? QStringLiteral("failed — see the log") : a;
 }
 
+void SyncEngine::attachLibrary(LibraryService *library) {
+    if (m_library) disconnect(m_library, nullptr, this, nullptr);
+    m_library = library;
+    if (!library) return;
+    connect(library, &LibraryService::hdArtistArtworkReady, this,
+        [this](const QString &artist, const QVariantMap &manifest, const QString &status) {
+            // Discovery only prepares local content. Never start USB work or
+            // mutate a pinned run from this asynchronous callback.
+            if (!m_isSyncing && !m_hdArtists.isEmpty() && !m_hdRepairRefreshQueued) {
+                m_hdRepairRefreshQueued = true;
+                QTimer::singleShot(500, this, [this] { m_hdRepairRefreshQueued = false; if (!m_isSyncing) refreshHdRepairs(); });
+            }
+            if (m_isSyncing) {
+                if (!m_hdArtworkWaiting) return;
+                bool matched = false;
+                const auto pending = m_hdArtworkPending;
+                for (const auto &name : pending) {
+                    if (name.compare(artist, Qt::CaseInsensitive) != 0) continue;
+                    matched = true; m_hdArtworkPending.remove(name);
+                    if (!manifest.isEmpty() && status == "ready") m_hdArtworkSnapshots.insert(name, manifest);
+                    else m_hdArtworkPreparationErrors.insert(name,
+                        status == "needsMatch" ? "Artist needs a match" : status == "providerUnavailable"
+                            ? "Artwork provider unavailable; retry later" : "No automatic artwork available; choose images in Customize");
+                }
+                if (!matched) return;
+                if (m_hdArtworkPending.isEmpty()) {
+                    const auto token = m_forgeRunToken;
+                    QTimer::singleShot(0, this, [this, token] {
+                        if (!m_isSyncing || !m_hdArtworkWaiting || token != m_forgeRunToken) return;
+                        m_hdArtworkWaiting = false;
+                        beginForge();
+                    });
+                }
+                return;
+            }
+        });
+}
+
 void SyncEngine::attachDevice(DeviceService *device, DeviceWorker *worker) {
     m_device = device;
     m_worker = worker;
@@ -444,6 +537,17 @@ void SyncEngine::attachDevice(DeviceService *device, DeviceWorker *worker) {
     });
     connect(device, &DeviceService::interruptedObjectPurged, this,
             &SyncEngine::onInterruptedObjectPurged);
+    // The worker severs after finalize and the sync session's close: the
+    // sync's last USB work is done, so the computer may sleep again.
+    if (worker)
+        connect(worker, &DeviceWorker::severDone, this, [this] {
+            if (m_sleepUntilSever && !m_isSyncing) releaseSleep();
+        }, Qt::QueuedConnection);
+    // The HD's artist list (read-only) after each connection: the picture
+    // repair hint and review start from it.
+    connect(device, &DeviceService::stateChanged, this, [this] {
+        if (!m_isSyncing) requestHdArtistList();
+    }, Qt::QueuedConnection);
 }
 
 void SyncEngine::onInterruptedObjectPurged(const QString &token, bool ok) {
@@ -563,12 +667,17 @@ void SyncEngine::restoreQueue() {
     QSet<QString> restoredIds;
     int restored = 0, dropped = 0;
     m_queue.beginBatch();
+    // Drop an entry only when its file is proven gone: an offline library
+    // mount keeps the queue (the sync checks every file again anyway).
+    SyncQueueModel::SourceCheck sources;
     for (const QJsonValue &v : entries) {
         const QJsonObject o = v.toObject();
         SyncQueueEntry e;
         e.entryId = o["entryId"].toString();
         e.type = o["type"].toString();
-        if (e.type == QLatin1String("podcast-removal")) { ++dropped; continue; }
+        // Retire artwork rows saved by the private candidate. Artwork now
+        // travels only with ordinary music sync, never as a replayable job.
+        if (e.type == QLatin1String("podcast-removal") || e.type == QLatin1String("hd-artwork")) { ++dropped; continue; }
         e.audiobook = o["audiobook"].toObject().toVariantMap();
         e.podcast = o["podcast"].toObject().toVariantMap();
         e.filepath = o["filepath"].toString();
@@ -578,7 +687,7 @@ void SyncEngine::restoreQueue() {
                                  (e.type=="audiobook" && e.audiobook.value("needsPreparation").toBool());
         if (!spokenDraft && o["status"].toString() != QLatin1String("sent")
             && e.type != QLatin1String("playlist")
-            && !QFile::exists(e.filepath)) {
+            && sources.provenGone(e.filepath)) {
             dropped++;
             continue;
         }
@@ -751,16 +860,18 @@ void SyncEngine::dismissInterruptedSend() {
 }
 
 double SyncEngine::overallProgress() const {
+    if (m_syncCompleted)
+        return m_totalCount > 0 ? 1.0 : 0.0;
     if (m_totalCount == 0)
         return 0;
-    const double denom = m_totalCount + 1;   // forge = one pseudo-entry
-    if (m_syncCompleted)
-        return 1.0;
-    if (m_forging)
-        return (m_completedCount + m_forgeFraction) / denom;
-    // Video phase runs after the forge — its unit is already banked.
-    const double forgeUnits = m_inVideoPhase ? 1 : 0;
-    return (m_completedCount + forgeUnits + m_currentFraction) / denom;
+    // The album step weighs as many songs as it takes about as long as
+    // (m_albumWeight, set at the start). Its own progress counts albums,
+    // artists and HD picture sessions, which settle only when each session
+    // ends; it stays short of done until the worker reports the step over.
+    const double denom = m_totalCount + m_albumWeight;
+    const double album = m_forgeBanked ? 1.0 : m_forging ? qMin(m_forgeFraction, 0.99) : 0.0;
+    const double done = m_completedCount + m_currentFraction + album * m_albumWeight;
+    return qMin(done / denom, 0.999);
 }
 
 namespace {
@@ -799,6 +910,7 @@ QVariantMap SyncEngine::addTracks(const QVariantList &tracks) {
     // queueing rows that would only be skipped at sync.
     const auto deviceKeys = deviceDedupIndex();
     const auto sourceIdentities = musicIndex(tracks);
+    QSet<QString> artworkArtists;
     m_queue.beginBatch();
     for (const QVariant &v : tracks) {
         const QVariantMap t = v.toMap();
@@ -808,9 +920,15 @@ QVariantMap SyncEngine::addTracks(const QVariantList &tracks) {
             onDevice++;
             continue;
         }
-        const qint64 est = estimateTrackBytes(
-            t.value(QStringLiteral("durationMs")).toInt(),
-            qint64(t.value(QStringLiteral("filesize")).toLongLong()));
+        // An MP3 goes as it is: its own size counts. The library's rows
+        // carry no size, so read it (one stat) when the caller gave none.
+        const QString path = t.value(QStringLiteral("filepath")).toString();
+        const int durationMs = t.value(QStringLiteral("durationMs")).toInt();
+        qint64 sourceBytes = qint64(t.value(QStringLiteral("filesize")).toLongLong());
+        if (sourceBytes <= 0 && !path.isEmpty()
+            && (durationMs <= 0 || path.endsWith(QLatin1String(".mp3"), Qt::CaseInsensitive)))
+            sourceBytes = QFileInfo(path).size();
+        const qint64 est = estimateMusicBytes(durationMs, sourceBytes, path);
         if (est > budget) {
             rejectedItems.append(QVariantMap{
                 {"title", t.value(QStringLiteral("title")).toString()},
@@ -832,6 +950,11 @@ QVariantMap SyncEngine::addTracks(const QVariantList &tracks) {
         if (!id.isEmpty()) {
             budget -= est;
             added++;
+            if (match.kind != MusicIdentity::MatchKind::Ambiguous) {
+                QString artist = t.value("albumartist").toString();
+                if (artist.isEmpty()) artist = t.value("artist").toString();
+                if (!artist.isEmpty()) artworkArtists.insert(artist);
+            }
             if (match.kind == MusicIdentity::MatchKind::Ambiguous) {
                 ++ambiguous;
                 m_queue.setStatus(id, QStringLiteral("failed"),
@@ -842,6 +965,13 @@ QVariantMap SyncEngine::addTracks(const QVariantList &tracks) {
         }
     }
     m_queue.endBatch();
+    // Prepare art alongside admitted music. No separate queue item, action,
+    // count or dedup exception: the normal artist/album forge delivers it.
+    if (m_library && m_device->deviceFamily() == 0x06) {
+        for (const auto &artist : artworkArtists)
+            if (m_library->hdArtistArtworkEnabled(artist))
+                m_library->requestHdArtistArtwork(artist);
+    }
     if (added > 0)
         emit queueItemsAdded(added);
     if (!rejectedItems.isEmpty())
@@ -1295,7 +1425,8 @@ void SyncEngine::startSync() {
 
     if (snapshot.isEmpty() && m_videoEntries.isEmpty()
         && m_photoEntries.isEmpty() && podcasts.isEmpty() && !anyPlaylists
-        && !(m_cleanupCandidates && QSettings().value("podcastAutoCleanup", false).toBool()))
+        && !(m_cleanupCandidates && QSettings().value("podcastAutoCleanup", false).toBool())
+        && m_device->albumRepairHint() == 0 && m_hdRepairWaiting == 0 && m_hdPicturesWaiting == 0)
         return;
 
     // iTunes-style canonicalization BEFORE anything leaves the queue.
@@ -1357,6 +1488,25 @@ void SyncEngine::startSync() {
     }
     m_totalCount = m_entries.size() + m_videoEntries.size()
                    + m_photoEntries.size();
+    // The album step's share of the bar, in songs: one per album and per
+    // artist, and on an HD a dozen per artist for its picture session.
+    {
+        QSet<QString> albums, artists;
+        for (const auto &e : std::as_const(m_entries)) {
+            if (e.value(QStringLiteral("skip")).toBool()
+                || e.value(QStringLiteral("type"), QStringLiteral("track")).toString() != QLatin1String("track"))
+                continue;
+            QString artist = e.value(QStringLiteral("albumartist")).toString();
+            if (artist.isEmpty()) artist = e.value(QStringLiteral("artist")).toString();
+            artists.insert(artist.toLower());
+            albums.insert((artist + QLatin1Char('\t') + e.value(QStringLiteral("album")).toString()).toLower());
+        }
+        const int perArtist = m_device->deviceFamily() == 0x06 ? DeviceWorker::kSessionUnits : 1;
+        m_albumWeight = qMax(1, int(albums.size() + artists.size() * perArtist));
+    }
+    m_forgeBanked = false;
+    m_stopReason.clear();
+    m_sendFailuresInRow = 0;
     m_photoPos = -1;
     m_inPhotoPhase = false;
     m_currentIndex = 0;
@@ -1374,22 +1524,55 @@ void SyncEngine::startSync() {
     m_videoProfile = resolveVideoProfile();
     m_buckets.clear();
     m_forgeRunToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_artworkProgress.clear();
+    m_hdArtworkWaiting = false;
+    m_hdArtworkPreparationFinished = false;
+    m_hdArtworkPending.clear();
+    m_hdArtworkPreparationErrors.clear();
     m_hdArtworkSnapshots.clear();
+    m_queue.clearArtistCompletions();
     m_hdArtworkResults.clear();
     m_hdArtworkWarnings.clear();
+    m_hdRepairResults.clear();
+    if (m_hdReviewState == "reading") closeHdArtistRepairReview();
+    // Songs an earlier, stopped sync left without an album get theirs at this
+    // sync's album step. Read-only and queued ahead of every send, so it
+    // never sees this sync's own uploads.
+    m_repairBuckets.clear();
+    m_repairMerged = false;
+    m_repairTracks = 0;
+    m_repairUnrecorded = 0;
+    m_journalledThisRun.clear();
+    m_repairError.clear();
+    m_orphanWaiting = false;
+    // Windows opens the trusted sync session (0xD217 twice, ZMDB, a fresh
+    // 0x9214) before every sync and closes it after the last transfer
+    // (DeviceService::onFinalizeDone). Queued ahead of all other sync work.
+    emit workerOpenVault();
+    // Only a wired worker answers; without one the album step must not wait.
+    m_orphanScanPending = isSignalConnected(QMetaMethod::fromSignal(&SyncEngine::workerFindOrphanTracks));
+    if (m_orphanScanPending)
+        emit workerFindOrphanTracks(m_forgeRunToken, m_sendDeviceSerial, m_sendDeviceGeneration);
     // Pin the saved revision, IDs and expected content hashes now. Immutable
     // files are read/verified by the worker; edits during this sync apply next
     // time and cannot change an in-flight catalog.
-    if (m_library) for (const auto &entry : std::as_const(m_entries)) {
+    if (m_library && m_device->deviceFamily() == 0x06) for (const auto &entry : std::as_const(m_entries)) {
         if (entry.value("skip").toBool()
             || entry.value("type", "track").toString() != QLatin1String("track")) continue;
         QString artist = entry.value("albumartist").toString();
         if (artist.isEmpty()) artist = entry.value("artist").toString();
         if (artist.isEmpty() || m_hdArtworkSnapshots.contains(artist)) continue;
         m_hdArtworkSnapshots.insert(artist, m_library->hdArtistArtwork(artist));
+        // Restored queues also get discovery before the audio transfer phase.
+        if (m_hdArtworkSnapshots.value(artist).isEmpty() && m_library->hdArtistArtworkEnabled(artist))
+            m_library->requestHdArtistArtwork(artist);
     }
     m_lastError.clear();
     m_entryPos = -1;
+    // A sync runs for hours: idle suspend would cut USB in the middle of a send.
+    m_sleepFallback.stop();
+    m_sleepUntilSever = false;
+    if (m_sleep) m_sleep->acquire();
     emit syncStateChanged();
     emit progressChanged();
 
@@ -1591,7 +1774,7 @@ void SyncEngine::prepareEntry(int idx) {
     m_currentName = e.value(QStringLiteral("title")).toString();
     m_currentIndex = idx + 1;
     m_currentFraction = 0;
-    m_currentTempPath.clear();
+    cleanupCurrentTemp(QString());   // a temp a previous entry left is ours to remove
     m_currentTranscoded = false;
     emit progressChanged();
 
@@ -1628,10 +1811,11 @@ void SyncEngine::prepareEntry(int idx) {
     auto sourceCopy = chapter ? m_bookSourceCopies.value(bookHash) : std::shared_ptr<QTemporaryFile>();
     const auto copyCancelled = m_bookPreparationCancel;
     const int discNumber = e.value(QStringLiteral("discNumber")).toInt();
+    const qint64 durationMs = e.value(QStringLiteral("durationMs")).toLongLong();
     QPointer<SyncEngine> self(this);
 
     // Sniff + retag/transcode off the UI thread (file IO can be network).
-    auto discard = QtConcurrent::run([self, entryId, filepath, aartist, discNumber, podcast, podcastMp3, bookHash, chapter, rangeStart, rangeEnd, sourceCopy, copyCancelled]() mutable {
+    auto discard = QtConcurrent::run([self, entryId, filepath, aartist, discNumber, durationMs, podcast, podcastMp3, bookHash, chapter, rangeStart, rangeEnd, sourceCopy, copyCancelled]() mutable {
         QString inputPath = filepath;
         QString snapshot;
         if (!bookHash.isEmpty()) {
@@ -1658,6 +1842,18 @@ void SyncEngine::prepareEntry(int idx) {
                 sourceCopy->close();
             }
             snapshot = sourceCopy->fileName(); inputPath = snapshot;
+        }
+        // A damaged song never syncs, even from a queue saved before the
+        // library knew: FFmpeg would decode it from its first readable frame
+        // and the Zune would get a song without its start.
+        if (!podcast) {
+            const QString damage = AudioHeader::damageReason(filepath, durationMs);
+            if (!damage.isEmpty()) {
+                if (self) QMetaObject::invokeMethod(self.data(), [self, entryId, damage] {
+                    if (self) self->onPrepareFinished(entryId, QString(), false, damage);
+                }, Qt::QueuedConnection);
+                return;
+            }
         }
         const bool mpeg = !chapter && (podcast ? podcastMp3 : sniffIsMp3(filepath));
         // W2: MPEG retag is near-instant ("sending"); anything else
@@ -1937,11 +2133,29 @@ void SyncEngine::cleanupCurrentTemp(const QString &) {
 }
 
 void SyncEngine::onSendDone(const QString &entryId, bool ok, quint32 itemId,
-                            const QString &autopsyName) {
+                            const QString &autopsyName, const QString &error, int outcome) {
     if (entryId != m_currentEntryId || !m_isSyncing)
         return;
-    if (ok) clearInflight();
-    else { retainFailedInflight(itemId); m_cancelled = true; }
+    if (ok) outcome = DeviceWorker::SendSent;
+    else if (outcome < 0) outcome = DeviceWorker::SendUncertain;   // nothing says otherwise
+    // Over thousands of songs one refusal is near certain. A song the Zune
+    // refused with nothing left behind is marked failed and the sync goes
+    // on; the Zune being full, or refusals in a row, stop the sending but
+    // the songs already sent still get their albums and the sync ends
+    // normally. A possibly incomplete object, a cancel, a dead connection
+    // or a missing Zune stop everything, as before. Only a possibly
+    // incomplete object keeps the recovery marker (it blocks the next sync
+    // until reviewed); libzune reports every other failure with nothing
+    // left on the Zune.
+    if (outcome == DeviceWorker::SendUncertain) {
+        retainFailedInflight(itemId);
+        m_cancelled = true;
+    } else {
+        clearInflight();
+        if (outcome == DeviceWorker::SendAborted || outcome == DeviceWorker::SendTransport
+            || outcome == DeviceWorker::SendNoDevice)
+            m_cancelled = true;
+    }
 
     const QVariantMap &e = m_entries[m_entryPos];
     // Live free-space accounting BEFORE the temp is cleaned up — the
@@ -1954,10 +2168,15 @@ void SyncEngine::onSendDone(const QString &entryId, bool ok, quint32 itemId,
     }
     cleanupCurrentTemp(e.value(QStringLiteral("filepath")).toString());
 
+    // A file that could not be read says nothing about the Zune: it does not
+    // count toward the refusals in a row.
+    bool localRefusal = false;
     if (ok) {
         // Verify is warning-only inside the worker (mac rule: never
         // delete on readback mismatch) — ok means the file is on device.
         m_queue.setProgress(entryId, 1.0);
+        if (m_device && m_device->deviceFamily() == 0x06)
+            m_queue.setArtistCompletion(entryId, QStringLiteral("Finishing artist sync"));
         markEntryTerminal(entryId, QStringLiteral("verified"), QString());
         if (itemId != 0) {
             m_sentTrackIds.insert(e.value(QStringLiteral("filepath")).toString(), itemId);
@@ -2008,16 +2227,66 @@ void SyncEngine::onSendDone(const QString &entryId, bool ok, quint32 itemId,
         QVariantList ids = bucket[QStringLiteral("trackIds")].toList();
         ids.append(uint(itemId));
         bucket[QStringLiteral("trackIds")] = ids;
+        // Until an album holds this song, this record is the only source of
+        // its album on an HD (AlbumRepairJournal); a later sync prunes it.
+        if (itemId && !AlbumRepairJournal::record(m_sendDeviceSerial, {{"itemId", uint(itemId)},
+                {"title", e.value(QStringLiteral("title"))}, {"albumartist", aart}, {"artist", art},
+                {"album", alb}, {"genre", e.value(QStringLiteral("genre"))},
+                {"trackNumber", e.value(QStringLiteral("trackNumber"))},
+                {"discNumber", e.value(QStringLiteral("discNumber"))}}))
+            fprintf(stderr, "[sync] could not record song %u for album repair\n", itemId);
+        m_journalledThisRun.insert(itemId);
     } else {
-        m_lastError = autopsyName;
-        markEntryTerminal(entryId, QStringLiteral("failed"), humanAutopsy(autopsyName));
+        // Refused before anything reached the Zune (missing or changed file):
+        // the device's last answer belongs to another command.
+        const bool local = outcome == DeviceWorker::SendRefused
+            && (error.startsWith(QLatin1String("Cannot ")) || error.startsWith(QLatin1String("File too large")));
+        localRefusal = local;
+        const QString note = local
+            ? QStringLiteral("the file could not be read — it may have moved or changed")
+            : outcome == DeviceWorker::SendUncertain
+                ? QStringLiteral("may have left a partial song on the Zune; review it before syncing again")
+                : humanAutopsy(autopsyName);
+        m_lastError = note;
+        markEntryTerminal(entryId, QStringLiteral("failed"), note);
     }
 
     if (m_cancelled) {
         finishSync(false);
         return;
     }
+    if (ok) {
+        m_sendFailuresInRow = 0;
+    } else if (outcome == DeviceWorker::SendStoreFull) {
+        stopSendingEarly(QStringLiteral("the zune is full"));
+    } else if (!localRefusal && ++m_sendFailuresInRow >= kMaxConsecutiveSendFailures) {
+        stopSendingEarly(QStringLiteral("the zune refused %1 songs in a row").arg(m_sendFailuresInRow));
+    }
     m_spacing.start();   // 200ms, then advance()
+}
+
+void SyncEngine::stopSendingEarly(const QString &reason) {
+    m_stopReason = reason;
+    fprintf(stderr, "[sync] stopped sending: %s; albums for the songs sent come next\n",
+            qPrintable(reason));
+    const QString note = QStringLiteral("not sent: %1").arg(reason);
+    // Everything after this entry stays queued for the next sync.
+    for (int i = m_entryPos + 1; i < m_entries.size(); ++i) {
+        if (m_entries[i].value(QStringLiteral("skip")).toBool()) { m_completedCount++; continue; }
+        markEntryTerminal(m_entries[i].value(QStringLiteral("entryId")).toString(), QStringLiteral("failed"), note);
+    }
+    m_entryPos = int(m_entries.size()) - 1;   // advance() goes on to the album step
+    // Photos and videos would meet the same Zune: they wait too.
+    for (const auto &e : std::as_const(m_photoEntries))
+        markEntryTerminal(e.value(QStringLiteral("entryId")).toString(), QStringLiteral("failed"), note);
+    for (const auto &e : std::as_const(m_videoEntries))
+        markEntryTerminal(e.value(QStringLiteral("entryId")).toString(), QStringLiteral("failed"), note);
+    m_photoEntries.clear();
+    m_videoEntries.clear();
+    m_lastError = QStringLiteral("Sending stopped: %1. The songs sent get their albums; the rest stay in the queue.")
+                      .arg(reason);
+    emit syncNotice(m_lastError);
+    emit progressChanged();
 }
 
 void SyncEngine::markEntryTerminal(const QString &entryId,
@@ -2028,12 +2297,173 @@ void SyncEngine::markEntryTerminal(const QString &entryId,
     emit progressChanged();
 }
 
+void SyncEngine::onOrphanTracksFound(const QString &token, const QString &serial, quint64 generation,
+                                     const QVariantList &tracks, const QString &error) {
+    if (!m_isSyncing || !m_orphanScanPending || token != m_forgeRunToken
+        || serial != m_sendDeviceSerial || generation != m_sendDeviceGeneration) return;
+    m_orphanScanPending = false;
+    m_repairError = error;
+    // A device song without an album is rebuilt only from Zuuned's own record
+    // of it: on an HD it now reports "Unknown Album" and "Unknown Artist".
+    const auto journal = AlbumRepairJournal::load(m_sendDeviceSerial);
+    QSet<quint32> needed;
+    for (const QVariant &value : tracks) {
+        const QVariantMap t = value.toMap();
+        const auto entry = AlbumRepairJournal::entryFor(journal, t);
+        if (entry.isEmpty()) { ++m_repairUnrecorded; continue; }
+        const quint32 id = t.value(QStringLiteral("itemId")).toUInt();
+        needed.insert(id);
+        QString albumartist = entry.value(QStringLiteral("albumartist")).toString().trimmed();
+        if (albumartist.isEmpty()) albumartist = entry.value(QStringLiteral("artist")).toString().trimmed();
+        if (albumartist.isEmpty()) albumartist = QStringLiteral("Unknown Artist");
+        QString album = entry.value(QStringLiteral("album")).toString().trimmed();
+        if (album.isEmpty()) album = QStringLiteral("Unknown Album");
+        QVariantMap &bucket = m_repairBuckets[albumartist + QLatin1Char('\t') + album];
+        if (bucket.isEmpty()) {
+            bucket = {{QStringLiteral("albumartist"), albumartist},
+                      {QStringLiteral("artist"), entry.value(QStringLiteral("artist"))},
+                      {QStringLiteral("album"), album}, {QStringLiteral("genre"), entry.value(QStringLiteral("genre"))},
+                      {QStringLiteral("artJpegPath"), m_artCache.cachedArtPath(albumartist, album)},
+                      {QStringLiteral("trackIds"), QVariantList{}}, {QStringLiteral("trackTags"), QVariantList{}}};
+        }
+        QVariantList ids = bucket.value(QStringLiteral("trackIds")).toList();
+        ids.append(id);
+        bucket[QStringLiteral("trackIds")] = ids;
+        // The HD's re-index also resets genre and track number for such songs.
+        const QString genre = entry.value(QStringLiteral("genre")).toString();
+        const int trackNumber = entry.value(QStringLiteral("trackNumber")).toInt();
+        // The HD stores genres in lower case ("Rock" reads back "rock").
+        if ((!genre.isEmpty() && t.value(QStringLiteral("genre")).toString().compare(genre, Qt::CaseInsensitive) != 0)
+            || (trackNumber > 0 && t.value(QStringLiteral("trackNumber")).toInt() != trackNumber)) {
+            QVariantList tags = bucket.value(QStringLiteral("trackTags")).toList();
+            tags.append(QVariantMap{{QStringLiteral("itemId"), id}, {QStringLiteral("genre"), genre},
+                                    {QStringLiteral("trackNumber"), trackNumber}});
+            bucket[QStringLiteral("trackTags")] = tags;
+        }
+        ++m_repairTracks;
+    }
+    // Keep what may still need an album; songs now in a real album, or gone,
+    // leave the record. This sync's own sends are always kept.
+    QHash<quint32, QVariantMap> keep;
+    const auto current = AlbumRepairJournal::load(m_sendDeviceSerial);
+    for (auto it = current.cbegin(); it != current.cend(); ++it)
+        if (needed.contains(it.key()) || m_journalledThisRun.contains(it.key())) keep.insert(it.key(), it.value());
+    if (keep.size() != current.size() && !AlbumRepairJournal::replace(m_sendDeviceSerial, keep))
+        fprintf(stderr, "[sync] could not prune the album repair record\n");
+    if (m_repairUnrecorded)
+        fprintf(stderr, "[sync] album check: %d song%s without an album have no Zuuned record; left as they are\n",
+                m_repairUnrecorded, m_repairUnrecorded == 1 ? "" : "s");
+    // Rebuilt albums get their artist pictures like any synced album.
+    if (m_library && m_device && m_device->deviceFamily() == 0x06) {
+        for (const QVariantMap &bucket : std::as_const(m_repairBuckets)) {
+            const QString artist = bucket.value(QStringLiteral("albumartist")).toString();
+            if (m_hdArtworkSnapshots.contains(artist)) continue;
+            m_hdArtworkSnapshots.insert(artist, m_library->hdArtistArtwork(artist));
+            if (m_hdArtworkSnapshots.value(artist).isEmpty() && m_library->hdArtistArtworkEnabled(artist))
+                m_library->requestHdArtistArtwork(artist);
+        }
+    }
+    if (m_orphanWaiting) {
+        m_orphanWaiting = false;
+        beginForge();
+    }
+}
+
+// Albums for songs already on the Zune join this sync's albums. Each list
+// is in handle order, which is upload order, so the device keeps the track
+// order of the sync that sent them.
+void SyncEngine::mergeRepairBuckets() {
+    if (m_repairMerged) return;
+    m_repairMerged = true;
+    if (m_repairBuckets.isEmpty()) return;
+    for (auto it = m_repairBuckets.cbegin(); it != m_repairBuckets.cend(); ++it) {
+        QList<quint32> orphans;
+        for (const QVariant &id : it.value().value(QStringLiteral("trackIds")).toList())
+            orphans.append(id.toUInt());
+        std::sort(orphans.begin(), orphans.end());
+        QVariantMap &bucket = m_buckets[it.key()];
+        QVariantList ids;
+        for (quint32 id : std::as_const(orphans)) ids.append(id);
+        if (bucket.isEmpty()) {
+            bucket = it.value();
+        } else {
+            // This sync also sent songs to the album: earlier songs first.
+            for (const QVariant &id : bucket.value(QStringLiteral("trackIds")).toList())
+                if (!orphans.contains(id.toUInt())) ids.append(id);
+            bucket[QStringLiteral("trackTags")] = it.value().value(QStringLiteral("trackTags"));
+        }
+        bucket[QStringLiteral("trackIds")] = ids;
+    }
+    const QString notice = QStringLiteral("Rebuilding %1 album%2 for %3 song%4 already on the Zune.")
+        .arg(m_repairBuckets.size()).arg(m_repairBuckets.size() == 1 ? "" : "s")
+        .arg(m_repairTracks).arg(m_repairTracks == 1 ? "" : "s");
+    fprintf(stderr, "[sync] %s\n", qPrintable(notice));
+    emit syncNotice(notice);
+}
+
 void SyncEngine::beginForge() {
+    if (m_cancelled) { finishSync(false); return; }
+    if (m_orphanScanPending) {
+        // The start-of-sync album check is still queued behind other work.
+        m_orphanWaiting = true;
+        m_syncPhase = QStringLiteral("checking albums");
+        m_currentName = QStringLiteral("checking albums on the zune");
+        emit progressChanged();
+        return;
+    }
+    mergeRepairBuckets();
+    // Discovery starts at admission. Give normal in-flight downloads time to
+    // finish after the audio phase, before handing immutable bytes to USB.
+    // Revisions that were already available at start stay pinned unchanged.
+    if (!m_hdArtworkPreparationFinished && m_library && m_device && m_device->deviceFamily() == 0x06) {
+        m_hdArtworkPreparationFinished = true;
+        for (auto it = m_hdArtworkSnapshots.begin(); it != m_hdArtworkSnapshots.end(); ++it) {
+            if (!it.value().isEmpty() || !m_library->hdArtistArtworkEnabled(it.key())) continue;
+            it.value() = m_library->hdArtistArtwork(it.key());
+            if (it.value().isEmpty()) m_hdArtworkPending.insert(it.key());
+        }
+        if (!m_hdArtworkPending.isEmpty()) {
+            m_forging = true;
+            m_hdArtworkWaiting = true;
+            m_artworkProgress = {{"stage", "preparing"}};
+            m_syncPhase = "preparing artist artwork";
+            m_currentName = "finding artist backgrounds";
+            emit progressChanged();
+            const auto token = m_forgeRunToken;
+            QTimer::singleShot(45000, this, [this, token] {
+                if (!m_isSyncing || !m_hdArtworkWaiting || token != m_forgeRunToken) return;
+                for (const auto &artist : std::as_const(m_hdArtworkPending))
+                    m_hdArtworkPreparationErrors.insert(artist, "Artist pictures were not ready in time; music sync continued. Review pictures in Customize before the next music sync.");
+                m_hdArtworkPending.clear();
+                m_hdArtworkWaiting = false;
+                beginForge();
+            });
+            const auto pending = m_hdArtworkPending;
+            for (const auto &artist : pending) m_library->requestHdArtistArtwork(artist);
+            return;
+        }
+    }
+    for (auto it = m_hdArtworkPreparationErrors.cbegin(); it != m_hdArtworkPreparationErrors.cend(); ++it) {
+        const QString warning = QStringLiteral("%1: %2").arg(it.key(), it.value());
+        m_hdArtworkWarnings.append(warning);
+        emit syncNotice(warning);
+    }
+    m_hdArtworkPreparationErrors.clear();
+    m_artworkProgress.clear();
     m_syncPhase = QStringLiteral("organizing");   // W2 (album/artist objects)
     emit progressChanged();
-    if (m_buckets.isEmpty()) {
+    const bool hd = m_device && m_device->deviceFamily() == 0x06 && !m_sendDeviceSerial.isEmpty();
+    const QVariantList repairs = hd ? hdRepairManifests() : QVariantList{};
+    // Artists waiting for pictures get sessions of their own even without
+    // an album in this sync (the marker below carries their catalogs).
+    bool waiting = false;
+    if (hd)
+        for (const auto &entry : HdArtworkRecords::pendingArtists(m_sendDeviceSerial))
+            waiting |= HdArtworkRecords::pendingWantsSession(entry.toMap());
+    if (m_buckets.isEmpty() && repairs.isEmpty() && !waiting) {
         // Photo phase sits between forge and video — a photos-only
         // sync has no buckets and must NOT skip it.
+        m_forgeBanked = true;
         beginPhotoPhase();
         return;
     }
@@ -2044,14 +2474,39 @@ void SyncEngine::beginForge() {
     fprintf(stderr, "[sync] creating %d album objects...\n",
             int(m_buckets.size()));
     QVariantList buckets;
+    // Artists this Zune already has pictures for, or is waiting for, beyond
+    // this sync's own: every artwork session answers their catalogs when the
+    // HD refreshes them (HdArtworkRecords). Pinned now, like this sync's sets.
+    QVariantList otherCatalogs;
+    if (m_library && m_device && m_device->deviceFamily() == 0x06 && !m_sendDeviceSerial.isEmpty()) {
+        QSet<QString> inSync;
+        for (const QVariantMap &b : std::as_const(m_buckets))
+            inSync.insert(b.value("albumartist").toString().toLower());
+        const auto known = HdArtworkRecords::knownCatalogs(m_sendDeviceSerial);
+        for (auto it = known.cbegin(); it != known.cend(); ++it) {
+            if (inSync.contains(it.key().toLower()) || !m_library->hdArtistArtworkEnabled(it.key())) continue;
+            const auto manifest = m_library->hdArtistArtwork(it.key());
+            if (!manifest.isEmpty())
+                otherCatalogs.append(QVariantMap{{"artist", it.key()}, {"manifest", manifest}});
+        }
+    }
     for (const QVariantMap &b : std::as_const(m_buckets)) {
         QVariantMap pinned = b;
         pinned.insert("_forgeRunToken", m_forgeRunToken);
         pinned.insert("_deviceSerial", m_sendDeviceSerial);
         pinned.insert("_deviceGeneration", QVariant::fromValue(m_sendDeviceGeneration));
-        pinned.insert("hdArtistArt", m_hdArtworkSnapshots.value(b.value("albumartist").toString()));
+        if (m_device && m_device->deviceFamily() == 0x06)
+            pinned.insert("hdArtistArt", m_hdArtworkSnapshots.value(b.value("albumartist").toString()));
+        if (buckets.isEmpty() && !otherCatalogs.isEmpty()) pinned.insert("_hdOtherCatalogs", otherCatalogs);
+        if (buckets.isEmpty() && !repairs.isEmpty()) pinned.insert("_hdRepairs", repairs);
         buckets.append(pinned);
     }
+    // No album this sync: one marker carries the picture repairs and the
+    // catalogs of artists waiting for pictures.
+    if (buckets.isEmpty())
+        buckets.append(QVariantMap{{"_hdRepairOnly", true}, {"_forgeRunToken", m_forgeRunToken},
+            {"_deviceSerial", m_sendDeviceSerial}, {"_deviceGeneration", QVariant::fromValue(m_sendDeviceGeneration)},
+            {"_hdOtherCatalogs", otherCatalogs}, {"_hdRepairs", repairs}});
     emit workerForgeAlbums(buckets);
 }
 
@@ -2067,8 +2522,12 @@ void SyncEngine::onForgeDone(int okCount, int failCount) {
         return;
     fprintf(stderr, "[sync] forge done: %d ok, %d failed\n", okCount, failCount);
     if (failCount > 0 && m_lastError.isEmpty())
-        m_lastError = QStringLiteral("%1 album objects failed").arg(failCount);
+        m_lastError = QStringLiteral("%1 artist or album operations did not complete").arg(failCount);
+    m_queue.settleArtistCompletions(failCount == 0 && !m_cancelled);
     m_forging = false;
+    m_forgeBanked = true;
+    m_artworkProgress.clear();
+    emit progressChanged();
     if (m_cancelled) {
         finishSync(false);
         return;
@@ -2083,12 +2542,14 @@ void SyncEngine::onForgeBatchDone(const QString &runToken, int okCount, int fail
 
 void SyncEngine::onHdArtworkProgress(const QString &serial, quint64 generation,
                                     const QString &runToken, const QString &artist,
-                                    int acknowledged, int total) {
+                                    int acknowledged, int total, const QString &stage) {
     if (!m_isSyncing || !m_forging || runToken != m_forgeRunToken
         || serial != m_sendDeviceSerial || generation != m_sendDeviceGeneration) return;
+    if (m_cancelled) return;
     m_syncPhase = QStringLiteral("artist artwork");
-    m_currentName = QStringLiteral("%1: %2/%3 artist items received")
-        .arg(artist).arg(acknowledged).arg(total);
+    m_currentName = artist;
+    m_artworkProgress = {{"artist", artist}, {"stage", stage},
+        {"received", acknowledged}, {"total", total}};
     emit progressChanged();
 }
 
@@ -2096,6 +2557,17 @@ void SyncEngine::onHdArtworkDone(const QString &serial, quint64 generation,
                                 const QString &artist, const QVariantMap &result) {
     if (!m_isSyncing || !m_forging || result.value("runToken").toString() != m_forgeRunToken
         || serial != m_sendDeviceSerial || generation != m_sendDeviceGeneration) return;
+    m_artworkProgress.clear();
+    m_syncPhase = QStringLiteral("organizing");
+    emit progressChanged();
+    const bool artistComplete = result.value("delivered").toBool() || result.value("alreadyPresent").toBool();
+    for (const auto &entry : std::as_const(m_entries)) {
+        const QString owner = entry.value("albumartist").toString().isEmpty()
+            ? entry.value("artist").toString() : entry.value("albumartist").toString();
+        if (owner.compare(artist, Qt::CaseInsensitive) == 0)
+            m_queue.setArtistCompletion(entry.value("entryId").toString(), artistComplete
+                ? QString() : QStringLiteral("Music sent; artwork incomplete"), !artistComplete);
+    }
     auto row = result;
     row.insert("artist", artist);
     m_hdArtworkResults.append(row);
@@ -2519,6 +2991,17 @@ void SyncEngine::cancelSync() {
         return;
     fprintf(stderr, "[sync] cancel requested\n");
     m_cancelled = true;
+    if (!m_artworkProgress.isEmpty()) {
+        m_artworkProgress.insert("stage", "cancelling");
+        emit progressChanged();
+    }
+    if (m_hdArtworkWaiting || m_orphanWaiting) {
+        m_hdArtworkWaiting = false;
+        m_hdArtworkPending.clear();
+        m_orphanWaiting = false;
+        finishSync(false);
+        return;
+    }
     if (!m_spokenPreparationToken.isEmpty()) emit cancelSpokenTransfer(m_spokenPreparationToken);
     m_bookPreparationCancel->store(true);
     if (m_worker)
@@ -2658,7 +3141,22 @@ void SyncEngine::onPlaylistForgeDone(const QString &name, quint32 playlistId,
     advancePlaylist();
 }
 
+void SyncEngine::attachSleepInhibitor(SleepInhibitor *inhibitor) { m_sleep = inhibitor; }
+
+void SyncEngine::releaseSleep() {
+    m_sleepFallback.stop();
+    m_sleepUntilSever = false;
+    if (m_sleep) m_sleep->release();
+}
+
 void SyncEngine::finishSync(bool completed) {
+    // A retag/transcode temp of the entry that was on its way is ours.
+    cleanupCurrentTemp(QString());
+    m_queue.settleArtistCompletions(completed && !m_cancelled);
+    m_artworkProgress.clear();
+    m_hdArtworkWaiting = false;
+    m_hdArtworkPending.clear();
+    m_orphanScanPending = m_orphanWaiting = false;
     settlePodcastRemovalRows();
     m_cleanupToken.clear();
     m_cleanupStage.clear();
@@ -2735,10 +3233,25 @@ void SyncEngine::finishSync(bool completed) {
             for (const auto &value : std::as_const(m_hdArtworkResults))
                 hdDelivered += value.toMap().value("delivered").toBool();
             last.insert(QStringLiteral("hdArtworkDelivered"), hdDelivered);
+            int repaired = 0;
+            for (const auto &value : std::as_const(m_hdRepairResults))
+                repaired += value.toMap().value("status").toString() == "repaired";
+            last.insert(QStringLiteral("hdArtistsRepaired"), repaired);
             last.insert(QStringLiteral("audiobooks"), audiobooksOk);
+            last.insert(QStringLiteral("albumsRebuilt"), int(m_repairBuckets.size()));
+            last.insert(QStringLiteral("songsGivenAlbums"), m_repairTracks);
+            last.insert(QStringLiteral("songsWithoutAlbumUnrecorded"), m_repairUnrecorded);
+            if (!m_repairError.isEmpty())
+                last.insert(QStringLiteral("albumCheckWarning"), m_repairError);
             last.insert(QStringLiteral("skipped"), skipped);
             last.insert(QStringLiteral("failed"), failed);
+            // Sending stopped early (the Zune full, refusals in a row).
+            if (!m_stopReason.isEmpty())
+                last.insert(QStringLiteral("stoppedEarly"), m_stopReason);
             last.insert(QStringLiteral("device"), currentDeviceIdent());
+            // Names repeat across Zunes ("Zune"); the panel shows this
+            // outcome only while the same Zune is connected.
+            last.insert(QStringLiteral("serial"), m_sendDeviceSerial);
             m_lastSync = last;
             emit lastSyncChanged();
             QFile f(queueStorePath() + QStringLiteral(".lastsync"));
@@ -2752,6 +3265,14 @@ void SyncEngine::finishSync(bool completed) {
         // Auto-clear: successful entries leave the queue; failed ones
         // stay visible for retry.
         m_queue.removeCompleted();
+        // Stay awake through finalize and the sync session's close: the
+        // worker severs after both (DeviceService::onFinalizeDone).
+        if (m_device && m_device->connected()) {
+            m_sleepUntilSever = true;
+            m_sleepFallback.start();
+        } else {
+            releaseSleep();
+        }
         if (m_device) {
             m_device->setAwaitingDisconnect(true);
             // Swap our running estimate for the device's own numbers,
@@ -2766,10 +3287,12 @@ void SyncEngine::finishSync(bool completed) {
     } else {
         m_syncCompleted = false;
         m_currentName.clear();
+        releaseSleep();
         // Retain partial/uncertain artwork evidence even when sync was aborted.
         if (!m_hdArtworkResults.isEmpty()) {
             m_lastSync = {{"when", QDateTime::currentSecsSinceEpoch()}, {"partial", true},
-                {"device", currentDeviceIdent()}, {"hdArtworkResults", m_hdArtworkResults},
+                {"device", currentDeviceIdent()}, {"serial", m_sendDeviceSerial},
+                {"hdArtworkResults", m_hdArtworkResults},
                 {"hdArtworkWarning", m_hdArtworkWarnings.join(QLatin1Char('\n'))}};
             QSaveFile file(queueStorePath() + QStringLiteral(".lastsync"));
             if (file.open(QIODevice::WriteOnly)) {

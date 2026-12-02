@@ -97,6 +97,146 @@ Item {
             compare(call.draft.hdArtistArt.biography, "saved bio")
         }
 
+        function pivotLabels() {
+            const labels = []
+            const walk = item => {
+                for (let i = 0; i < item.children.length; ++i) {
+                    const child = item.children[i]
+                    if (child.text !== undefined && child.modelData !== undefined) labels.push(child.text)
+                    walk(child)
+                }
+            }
+            walk(findChild(sheet.contentItem, "customizePivots"))
+            return labels
+        }
+        function test_hdTabHiddenForPlaceholderArtist() {
+            open({kind:"artist",name:"Artist",hdArtistArtDiscoveryStatus:"idle"})
+            compare(pivotLabels(), ["identity","artwork","Zune HD"])
+            sheet.discard()
+            tryCompare(sheet, "visible", false)
+            open({kind:"artist",name:"Unknown Artist",hdArtistArtAvailable:false,hdArtistArtDiscoveryStatus:"placeholder"})
+            compare(pivotLabels(), ["identity","artwork"])
+            const editor = findChild(sheet.contentItem, "hdArtistArtEditor")
+            verify(editor.discoveryMessage.indexOf("without an artist tag") >= 0)
+        }
+
+        function automaticHd() {
+            return {revision:"auto-revision", background:{original:"/tmp/auto background.png",sourceHash:"a"},
+                thumbnail:{original:"/tmp/auto portrait.png",sourceHash:"b"},
+                gallery:[{original:"/tmp/gallery-background.png",sourceHash:"a"},
+                         {original:"/tmp/auto stage.png",sourceHash:"c"}]}
+        }
+        function test_hdAutomaticPicturesVisibleWithoutSaving() {
+            open({kind:"artist",name:"Artist",hdArtistArtAutomatic:automaticHd(),hdArtistArtDiscoveryStatus:"ready"})
+            sheet.showTab("hd")
+            const editor = findChild(sheet.contentItem, "hdArtistArtEditor")
+            compare(editor.discoveredPictures.length, 3)
+            compare(sheet.hdArtDraft.background, "file:///tmp/auto%20background.png")
+            compare(sheet.hdArtDraft.expectedRevision, "")
+            verify(!sheet.dirty)
+            compare(backend.applications.length, 0)
+            compare(lastRequest(backend.hdPreviewRequests).explicitSearch, false)
+        }
+        function test_hdLibraryPortraitFallbackIsExplicit() {
+            const fallback = automaticHd()
+            fallback.fallbackSource = "libraryArtistImage"
+            fallback.discoveryStatus = "needsMatch"
+            open({kind:"artist",name:"Artist",hdArtistArtAutomatic:fallback,hdArtistArtDiscoveryStatus:"ready"})
+            sheet.showTab("hd")
+            backend.hdArtistArtworkPreviewReady(sheet.hdArtPreviewRequest,"Artist",fallback,"ready")
+            const editor = findChild(sheet.contentItem, "hdArtistArtEditor")
+            verify(editor.discoveryMessage.indexOf("library artist picture") >= 0)
+            verify(editor.discoveryMessage.indexOf("Identity") >= 0)
+            verify(editor.discoveredPictures.length > 0)
+            verify(!sheet.dirty)
+            compare(backend.applications.length, 0)
+        }
+        function test_hdAlbumCoverFallbackIsExplicit() {
+            const fallback = automaticHd()
+            fallback.fallbackSource = "albumCover"
+            fallback.albumCoverAlbum = "First Album"
+            fallback.discoveryStatus = "noArtwork"
+            open({kind:"artist",name:"Artist",hdArtistArtAutomatic:fallback,hdArtistArtDiscoveryStatus:"ready"})
+            sheet.showTab("hd")
+            backend.hdArtistArtworkPreviewReady(sheet.hdArtPreviewRequest,"Artist",fallback,"ready")
+            const editor = findChild(sheet.contentItem, "hdArtistArtEditor")
+            verify(editor.discoveryMessage.indexOf("the cover of First Album") >= 0)
+            verify(editor.discoveryMessage.indexOf("No artist pictures") >= 0)
+            verify(!sheet.dirty)
+            compare(backend.applications.length, 0)
+        }
+        function test_hdManualChoicesSurviveDiscovery() {
+            open({kind:"artist",name:"Artist",hdArtistArt:{revision:"manual-revision",background:{original:"/tmp/manual.png"},biography:"My notes"}})
+            sheet.showTab("hd")
+            backend.hdArtistArtworkPreviewReady(sheet.hdArtPreviewRequest,"Artist",automaticHd(),"ready")
+            compare(sheet.hdArtDraft.background,"file:///tmp/manual.png")
+            compare(sheet.hdArtDraft.expectedRevision,"manual-revision")
+            verify(!sheet.dirty)
+            const editor = findChild(sheet.contentItem, "hdArtistArtEditor")
+            editor.useDiscoveredSet()
+            compare(sheet.hdArtDraft.biography,"My notes")
+            sheet.applyDraft()
+            const sent = lastRequest(backend.applications).draft
+            verify(sent.hdArtChanged)
+            compare(sent.hdArtistArt.expectedRevision,"manual-revision")
+            compare(sent.hdArtistArt.background,"file:///tmp/auto%20background.png")
+            compare(sent.artUrl,"")
+            compare(sent.identityMode,"keep")
+        }
+        function test_hdLateDiscoveryPreservesEditedDraft() {
+            open({kind:"artist",name:"Artist"})
+            sheet.showTab("hd")
+            const editor = findChild(sheet.contentItem, "hdArtistArtEditor")
+            editor.change("background","file:///tmp/my-choice.png")
+            backend.hdArtistArtworkPreviewReady(sheet.hdArtPreviewRequest,"Artist",automaticHd(),"ready")
+            compare(editor.discoveredPictures.length,3)
+            compare(sheet.hdArtDraft.background,"file:///tmp/my-choice.png")
+        }
+        function test_hdPreviewRejectsStaleArtistAndSession() {
+            open({kind:"artist",name:"Artist"})
+            sheet.showTab("hd")
+            const old = sheet.hdArtPreviewRequest
+            sheet.discard()
+            tryCompare(sheet,"visible",false)
+            compare(lastRequest(backend.hdPreviewRequests).requestId,"")
+            open({kind:"artist",name:"Artist"})
+            sheet.showTab("hd")
+            backend.hdArtistArtworkPreviewReady(old,"Artist",automaticHd(),"ready")
+            verify(!sheet.hdArtAutomatic.background)
+            backend.hdArtistArtworkPreviewReady(sheet.hdArtPreviewRequest,"Other artist",automaticHd(),"ready")
+            verify(!sheet.hdArtAutomatic.background)
+            backend.hdArtistArtworkPreviewReady(sheet.hdArtPreviewRequest,"Artist",automaticHd(),"ready")
+            verify(sheet.hdArtAutomatic.background)
+            verify(!sheet.dirty)
+        }
+        function test_hdPictureRolesAndGallerySelection() {
+            open({kind:"artist",name:"Artist",hdArtistArtAutomatic:automaticHd()})
+            sheet.showTab("hd")
+            const editor = findChild(sheet.contentItem, "hdArtistArtEditor")
+            editor.discoveredRole = "thumbnail"
+            editor.selectPicture(editor.discoveredPictures[2].source)
+            compare(sheet.hdArtDraft.thumbnail,"file:///tmp/auto%20stage.png")
+            editor.discoveredRole = "gallery"
+            verify(editor.pictureSelected(editor.discoveredPictures[0].source))
+            editor.selectPicture(editor.discoveredPictures[0].source)
+            compare(sheet.hdArtDraft.gallery.length,1)
+            editor.selectPicture(editor.discoveredPictures[0].source)
+            compare(sheet.hdArtDraft.gallery.length,2)
+            compare(sheet.hdArtDraft.expectedRevision,"")
+            compare(backend.applications.length,0)
+        }
+        function test_hdExplicitSearchDoesNotSaveOrEnableAnything() {
+            open({kind:"artist",name:"Artist",hdArtistArtDiscoveryStatus:"disabled"})
+            sheet.showTab("hd")
+            backend.hdArtistArtworkPreviewReady(sheet.hdArtPreviewRequest,"Artist",{},"disabled")
+            const editor = findChild(sheet.contentItem, "hdArtistArtEditor")
+            verify(editor.discoveryMessage.indexOf("off") >= 0)
+            editor.findImages()
+            verify(lastRequest(backend.hdPreviewRequests).explicitSearch)
+            verify(!sheet.dirty)
+            compare(backend.applications.length,0)
+        }
+
         function test_albumFollowsPlayerStyleWithinArtworkColumn() {
             Prefs.playerStyle = "disc"
             open(album())

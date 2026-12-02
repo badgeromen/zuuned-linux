@@ -501,8 +501,66 @@ static void compact_classic_cases(void) {
     check(rejected(&b), "unknown version: compact Classic table is not inferred");
 }
 
+/* The Zune HD's own unknown artist, genre and album names are a key, 16
+ * spaces and a braced GUID; the parser reports the words MTP shows. */
+static void rename_record(Blob *b, uint32_t atom, size_t fixed_len, const char *text) {
+    for (size_t i = 0; i < b->index_count; i++) {
+        uint8_t *entry = b->data + INDEX + i * 8;
+        if (zune_le32(entry) != atom) continue;
+        uint32_t offset = (uint32_t)(b->next + 4);
+        size_t text_len = strlen(text) + 1;
+        assert(offset + fixed_len + text_len < BLOB);
+        put32(b->data + b->next, (uint32_t)(fixed_len + text_len));
+        memcpy(b->data + offset, b->data + zune_le32(entry + 4), fixed_len);
+        memcpy(b->data + offset + fixed_len, text, text_len);
+        b->next = offset + fixed_len + text_len;
+        put32(entry + 4, offset);
+        return;
+    }
+    assert(!"record not found");
+}
+
+static void placeholder_cases(void) {
+    static const char key[] = "                {09316835-3188-481c-a359-0f8d2a937ac8}";
+    Blob b;
+    build(&b, 1);
+    rename_record(&b, ARTIST, 4, key);
+    rename_record(&b, ALBUM, 20, key);
+    rename_record(&b, GENRE, 1, key);
+    ZuneDBLibrary *lib = zmdb_parse_full(b.data, b.len);
+    ZuneLibrary *legacy = zmdb_parse(b.data, b.len);
+    check(lib && lib->track_count == 1 && !strcmp(lib->tracks[0].artist, "Unknown Artist")
+          && !strcmp(lib->tracks[0].album, "Unknown Album") && !strcmp(lib->tracks[0].genre, "Unknown Genre"),
+          "HD: the firmware's unknown key reads as Unknown Artist, Album and Genre on a track");
+    check(lib && lib->artist_count == 1 && !strcmp(lib->artists[0].name, "Unknown Artist")
+          && lib->album_count == 1 && !strcmp(lib->albums[0].title, "Unknown Album")
+          && !strcmp(lib->albums[0].artist, "Unknown Artist"),
+          "HD: the artist and album lists show the same words");
+    check(legacy && legacy->track_count == 1, "HD: the legacy parser still reads the track");
+    zune_free_scan(lib);
+    zune_free_library(legacy);
+
+    build(&b, 1);
+    rename_record(&b, ARTIST, 4, "{09316835-3188-481c-a359-0f8d2a937ac8}");
+    rename_record(&b, GENRE, 1, "                {2e3a158c-07aa-4014-8cfa-81586fbfa922}");
+    lib = zmdb_parse_full(b.data, b.len);
+    check(lib && lib->track_count == 1 && !strcmp(lib->tracks[0].artist, "Unknown Artist")
+          && !strcmp(lib->tracks[0].genre, "                {2e3a158c-07aa-4014-8cfa-81586fbfa922}"),
+          "HD: the key without padding is recognized; any other GUID stays verbatim");
+    zune_free_scan(lib);
+
+    build(&b, 1);
+    rename_record(&b, ARTIST, 4, "Band {09316835-3188-481c-a359-0f8d2a937ac8}");
+    lib = zmdb_parse_full(b.data, b.len);
+    check(lib && lib->track_count == 1
+          && !strcmp(lib->tracks[0].artist, "Band {09316835-3188-481c-a359-0f8d2a937ac8}"),
+          "HD: a real name that merely contains the key is kept verbatim");
+    zune_free_scan(lib);
+}
+
 int main(int argc, char **argv) {
     alarm(30);   /* a looping parser fails instead of hanging the suite */
+    placeholder_cases();
     hostile_cases(1);
     hostile_cases(0);
     classic_table_bound();

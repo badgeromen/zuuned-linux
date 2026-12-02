@@ -21,6 +21,10 @@ struct ParsedIdentity {
 // Shared by scanning and Customize's reset-to-auto action.
 ParsedIdentity parseIdentity(const QString &filepath, const QString &folderType);
 
+// The filename spells out its season as libzune reads it ("S02E11",
+// "S02 E11", "S00E06"): its episode number is never an absolute one.
+bool namesSeason(const QString &filename);
+
 // Canonical form for grouping + TMDB queries: strip scene/tracker
 // prefixes ("www.site.xxx - ", "[Group] ", "(Group) "), dots/underscores
 // → spaces, collapse whitespace. Idempotent.

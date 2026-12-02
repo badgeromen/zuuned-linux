@@ -64,6 +64,7 @@ Item {
                  trackNumber: t.trackNumber || 0,
                  discNumber: t.discNumber || 0, year: t.year || 0,
                  durationMs: t.durationMs || 0,
+                 filesize: t.filesize || 0,   // the library's size: no stat when queued
                  libraryId: t.libraryId !== undefined ? t.libraryId : -1 }
     }
 

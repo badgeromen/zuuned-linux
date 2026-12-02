@@ -95,6 +95,8 @@ Item {
         target: DeviceService
         enabled: page.deviceMode
         function onStateChanged() { page.refresh() }
+        // A synced video notifies the list alone.
+        function onVideosListChanged() { page.refresh() }
     }
 
     function seasonLabel(s) { return s > 0 ? "Season " + s : "Specials" }

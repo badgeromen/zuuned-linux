@@ -20,3 +20,9 @@ Podcast cleanup rows are separate removal actions. They stay visible when a grou
 is collapsed, display pending/removing/removed or retained/uncertain outcomes,
 and never show an upload progress label. The removal-state cases are included
 in `ci/check.sh` through `queue-actions`.
+
+Rows left unsent when sending stopped early (the Zune full, refusals in a
+row) carry a `not sent: …` note: they show in the warning color with a `–`
+mark, and group headers count them apart from failures. The panel itself
+(virtualized list over the real queue models, 5000 entries) is covered by
+`bash tests/queue-scale/run.sh`.
