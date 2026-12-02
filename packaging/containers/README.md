@@ -248,6 +248,18 @@ transfers; their separate software/hardware gates still apply. Mouse positions
 assume the fixed 1400×920 candidate window and must be checked against the saved
 captures when layouts change.
 
+## Builds with an update feed
+
+Official releases are built with `ZUUNED_UPDATE_FEED` and ask once, four
+seconds after onboarding and at every start until answered, whether to check
+for updates. That card sits over the Library watch-folder controls the gate
+clicks. For such a build add `--env ZUUNED_UPDATE_GATE=1`: after the actual
+onboarding Skip the gate waits for the card, clicks its actual "not now",
+requires `consent=off` under `[updates]` in the saved settings and the card
+gone, and writes `update-consent.txt`. Later launches in the same profile no
+longer ask. Without the option the gate expects a build without a feed. The
+copied-profile upgrade has no answer yet, so its capture shows the card.
+
 ## Optional copied-profile upgrade
 
 The same runtime gate can additionally launch a **copy** of a v5 or v9 library with

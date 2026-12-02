@@ -39,8 +39,9 @@ server version, artifact API support or upload limit is assumed.
    checkout by default and emits the AppImage, checksum, build manifest,
    dependency inventory and environment record.
 3. Rehearse that exact artifact with the isolated runtime harness, including
-   `ZUUNED_PHOTO_GATE=1` and a read-only copied upgrade fixture. Record
-   results in `docs/releases/`; never attach a user's database or settings.
+   `ZUUNED_PHOTO_GATE=1` and a read-only copied upgrade fixture; a build with
+   an update feed also needs `ZUUNED_UPDATE_GATE=1`. Record results in
+   `docs/releases/`; never attach a user's database or settings.
 4. Complete the remaining host/device gates in `docs/TESTER_RELEASE.md` and
    label any deliberately outstanding gates in the tester notes.
 5. After explicit push/publication approval, create a **prerelease** on

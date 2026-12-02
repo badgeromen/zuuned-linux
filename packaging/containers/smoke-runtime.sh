@@ -23,6 +23,14 @@ playlist_import_is_painted() {
              /lavfi.signalstats.YMAX=/{hi=$2; haveHi=1}
              END{exit !(haveLo && haveHi && lo < 64 && hi > 130 && hi - lo > 100)}' "$1"
 }
+# The update card's pink "check for updates" button (client coordinates, fixed
+# 1400x920 window): Cr averages 183 with the card up and 128 without it.
+update_card_probe_filter() {
+    printf 'crop=120:20:1196:805,signalstats,metadata=mode=print:file=%s' "$1"
+}
+update_card_is_painted() {
+    awk -F= '/lavfi.signalstats.VAVG=/{v=$2; have=1} END{exit !(have && v > 160)}' "$1"
+}
 photo_stage_probe_filter() {
     local region
     case $1 in
@@ -695,6 +703,49 @@ done
 grep -q '^onboardingComplete=true$' "$settings" || fail 'The actual onboarding Skip action did not complete.'
 sleep 2
 capture 02-empty-appearance
+
+# Builds with an update feed (official releases) ask once, four seconds after
+# onboarding, whether to check for updates. The card sits over the Library
+# watch-folder controls clicked below, and asks again at every start until it
+# is answered: answer it here with its actual "not now" button, then require
+# the persisted answer. December 1: the first feed build failed the photos
+# chooser because the card was over it. Builds without a feed never ask.
+if [[ ${ZUUNED_UPDATE_GATE:-0} == 1 ]]; then
+    mkdir -p "$evidence/update-readiness"
+    ready=0
+    for ((probe=0; probe<120; probe++)); do
+        still_running
+        probe_file="$evidence/update-readiness/$probe"
+        bundled_ffmpeg -v error -f x11grab -window_id "$window_id" -draw_mouse 0 \
+            -i "$DISPLAY" -vf "$(update_card_probe_filter "$probe_file.txt")" \
+            -frames:v 1 -threads 1 "$probe_file.png" >> "$evidence/captures.log" 2>&1 \
+            || fail 'Could not capture update-card readiness evidence.'
+        if update_card_is_painted "$probe_file.txt"; then ready=1; break; fi
+        sleep 1
+    done
+    capture 02-update-consent
+    [[ $ready == 1 ]] || fail 'The update consent card did not appear within 120 seconds of onboarding; inspect update-readiness and 02-update-consent.png.'
+    grep -q '^consent=' "$settings" && fail 'The fresh profile already has an update answer.'
+    xdotool mousemove --sync --window "$window_id" 1137 815
+    sleep 0.3
+    xdotool click 1
+    for ((attempt=0; attempt<100; attempt++)); do
+        awk '/^\[/{section=$0} section=="[updates]" && $0=="consent=off"{found=1} END{exit !found}' "$settings" && break
+        still_running
+        sleep 0.2
+    done
+    awk '/^\[/{section=$0} section=="[updates]" && $0=="consent=off"{found=1} END{exit !found}' "$settings" \
+        || fail 'The update card'"'"'s "not now" did not save consent=off.'
+    sleep 1
+    probe_file="$evidence/update-readiness/answered"
+    bundled_ffmpeg -v error -f x11grab -window_id "$window_id" -draw_mouse 0 \
+        -i "$DISPLAY" -vf "$(update_card_probe_filter "$probe_file.txt")" \
+        -frames:v 1 -threads 1 "$probe_file.png" >> "$evidence/captures.log" 2>&1 \
+        || fail 'Could not capture the answered update card.'
+    update_card_is_painted "$probe_file.txt" && fail 'The update card stayed up after its answer.'
+    capture 02-update-consent-answered
+    printf 'PASS: the update consent card appeared after onboarding; its actual "not now" saved [updates] consent=off and closed it.\n' > "$evidence/update-consent.txt"
+fi
 
 db="$XDG_DATA_HOME/Zuuned/Zuuned/library.db"
 [[ -s $db ]] || fail 'Fresh candidate did not create its library.'
