@@ -925,10 +925,11 @@ static int hd_image_server_init(HdImageServer *s, uint32_t ip, const char *guid,
  * are prepared servers that never see a packet. Each catalog GUID and every
  * image ID must be unique across the table, so a response and its
  * acknowledgement always belong to one artist. The table stays borrowed and
- * unchanged until the session ends. */
+ * unchanged until the session ends. Inline so that zunetool, which includes
+ * this header but answers one catalog only, builds with -Werror. */
 #define HDIS_CATALOGS_MAX 64
-static int hd_image_server_bind_catalogs(HdImageServer *root,
-                                         HdImageServer **items, size_t n) {
+static inline int hd_image_server_bind_catalogs(HdImageServer *root,
+                                                HdImageServer **items, size_t n) {
   if (!root || !items || !n || n > HDIS_CATALOGS_MAX || items[0] != root ||
       root->catalog_count)
     return -1;

@@ -239,9 +239,10 @@ static void test_snap_thumb(void) {
         if (i == 0) setenv("ZUNE_FFMPEG", "/nonexistent/review-ffmpeg", 1);
         rc = zune_snap_thumb(video, output);
         char original[64] = {0};
+        size_t got = 0;
         FILE *fp = fopen(video, "rb");
-        if (fp) { fread(original, 1, sizeof(original) - 1, fp); fclose(fp); }
-        check(rc == -1 && strcmp(original, "original source bytes") == 0
+        if (fp) { got = fread(original, 1, sizeof(original) - 1, fp); fclose(fp); }
+        check(rc == -1 && got > 0 && strcmp(original, "original source bytes") == 0
                   && exists(output) && who_is(NULL)
                   && zune_get_error() && strstr(zune_get_error(), "same file"),
               aliases[i]);

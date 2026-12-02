@@ -944,9 +944,9 @@ symbol outside that API; `static` means file-local or header-inline.
 | `hdis_send_response()` | static | [src/hd/hd_image_server.h:744](../src/hd/hd_image_server.h#L744) |
 | `hdis_request()` | static | [src/hd/hd_image_server.h:776](../src/hd/hd_image_server.h#L776) |
 | `hd_image_server_init()` | static | [src/hd/hd_image_server.h:885](../src/hd/hd_image_server.h#L885) |
-| `hd_image_server_bind_catalogs()` | static | [src/hd/hd_image_server.h:930](../src/hd/hd_image_server.h#L930) |
-| `hd_image_server_packet()` | static | [src/hd/hd_image_server.h:956](../src/hd/hd_image_server.h#L956) |
-| `hd_image_server_tick()` | static | [src/hd/hd_image_server.h:1166](../src/hd/hd_image_server.h#L1166) |
+| `hd_image_server_bind_catalogs()` | static | [src/hd/hd_image_server.h:931](../src/hd/hd_image_server.h#L931) |
+| `hd_image_server_packet()` | static | [src/hd/hd_image_server.h:957](../src/hd/hd_image_server.h#L957) |
+| `hd_image_server_tick()` | static | [src/hd/hd_image_server.h:1167](../src/hd/hd_image_server.h#L1167) |
 
 ### src/hd/hd_network_probe.h
 
@@ -1053,7 +1053,7 @@ See [PUBLIC_CREDENTIALS.md](PUBLIC_CREDENTIALS.md) for the runtime override.
 | [src/hd/hd_artist_replace.h](../src/hd/hd_artist_replace.h) | 872 |
 | [src/hd/hd_cli_teardown.h](../src/hd/hd_cli_teardown.h) | 29 |
 | [src/hd/hd_http_init.h](../src/hd/hd_http_init.h) | 143 |
-| [src/hd/hd_image_server.h](../src/hd/hd_image_server.h) | 1187 |
+| [src/hd/hd_image_server.h](../src/hd/hd_image_server.h) | 1188 |
 | [src/hd/hd_network_probe.h](../src/hd/hd_network_probe.h) | 533 |
 | [src/hd/hd_tunnel_probe.h](../src/hd/hd_tunnel_probe.h) | 256 |
 
@@ -1946,16 +1946,16 @@ replace device authentication, transfer and readback tests on real hardware.
   - `write_file()`: [tests/tool_exec.c:137](../tests/tool_exec.c#L137)
   - `long_path()`: [tests/tool_exec.c:145](../tests/tool_exec.c#L145)
   - `test_snap_thumb()`: [tests/tool_exec.c:158](../tests/tool_exec.c#L158)
-  - `test_arm_photo()`: [tests/tool_exec.c:255](../tests/tool_exec.c#L255)
-  - `test_photo_thumb()`: [tests/tool_exec.c:270](../tests/tool_exec.c#L270)
-  - `ends_with()`: [tests/tool_exec.c:287](../tests/tool_exec.c#L287)
-  - `release()`: [tests/tool_exec.c:292](../tests/tool_exec.c#L292)
-  - `temp_files()`: [tests/tool_exec.c:299](../tests/tool_exec.c#L299)
-  - `valid_utf8()`: [tests/tool_exec.c:310](../tests/tool_exec.c#L310)
-  - `private_temp()`: [tests/tool_exec.c:322](../tests/tool_exec.c#L322)
-  - `test_temp_files()`: [tests/tool_exec.c:329](../tests/tool_exec.c#L329)
-  - `test_lookup()`: [tests/tool_exec.c:390](../tests/tool_exec.c#L390)
-  - `main()`: [tests/tool_exec.c:542](../tests/tool_exec.c#L542)
+  - `test_arm_photo()`: [tests/tool_exec.c:256](../tests/tool_exec.c#L256)
+  - `test_photo_thumb()`: [tests/tool_exec.c:271](../tests/tool_exec.c#L271)
+  - `ends_with()`: [tests/tool_exec.c:288](../tests/tool_exec.c#L288)
+  - `release()`: [tests/tool_exec.c:293](../tests/tool_exec.c#L293)
+  - `temp_files()`: [tests/tool_exec.c:300](../tests/tool_exec.c#L300)
+  - `valid_utf8()`: [tests/tool_exec.c:311](../tests/tool_exec.c#L311)
+  - `private_temp()`: [tests/tool_exec.c:323](../tests/tool_exec.c#L323)
+  - `test_temp_files()`: [tests/tool_exec.c:330](../tests/tool_exec.c#L330)
+  - `test_lookup()`: [tests/tool_exec.c:391](../tests/tool_exec.c#L391)
+  - `main()`: [tests/tool_exec.c:543](../tests/tool_exec.c#L543)
 - [tests/transcode_profiles.c](../tests/transcode_profiles.c)
   - `zune_set_error()`: [tests/transcode_profiles.c:7](../tests/transcode_profiles.c#L7)
   - `zune_clear_error()`: [tests/transcode_profiles.c:15](../tests/transcode_profiles.c#L15)
@@ -2122,7 +2122,6 @@ architecture/API narratives may describe an earlier implementation.
 | [FIRMWARE_FLASH_CAPTURE.md](FIRMWARE_FLASH_CAPTURE.md) | Zune Firmware Flash — USB Capture Guide |
 | [HARDENING_0.3.0.md](HARDENING_0.3.0.md) | Operation Clean Getaway: libzune 0.3.0 Hardening Spec |
 | [HD_ARTWORK_API.md](HD_ARTWORK_API.md) | Zune HD artist content C API |
-| [HD_ARTWORK_HANDOFF_2026-10-22.md](HD_ARTWORK_HANDOFF_2026-10-22.md) | Zune HD artist-background research: session handoff |
 | [HD_ARTWORK_RESEARCH.md](HD_ARTWORK_RESEARCH.md) | Zune HD Now Playing artist-art research |
 | [HD_ARTWORK_TRANSPORT.md](HD_ARTWORK_TRANSPORT.md) | How Zune HD artwork travels over USB |
 | [LINUX_TESTING.md](LINUX_TESTING.md) | Testing libzune on Linux |

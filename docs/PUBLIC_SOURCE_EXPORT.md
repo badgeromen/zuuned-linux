@@ -62,6 +62,11 @@ renderer. Historical documents may describe private builds and are not claims
 that the public package contains their features. Review the export as well as
 its manifest before preparing a public commit.
 
+Private session handoff notes (`docs/*_HANDOFF_*.md`, app or libzune) are
+omitted and noted in `PUBLIC_SOURCE.md`. When a libzune note is omitted, the
+exporter regenerates the copy's `libzune/docs/TOC.md` with libzune's own
+`tools/update-toc.mjs`, because libzune's public CI checks that index.
+
 Bundled TMDB/Fanart API defaults are retained as requested by the user.
 The existing settings still allow builders to override these defaults. `PUBLIC_SOURCE.md` documents these differences
 and `PUBLIC_EXPORT.json` inventories exclusions. No remote or Git history is

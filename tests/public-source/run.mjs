@@ -21,6 +21,10 @@ try {
     write('AGENTS.md','Public-safe guide\n'); fs.symlinkSync('AGENTS.md',path.join(source,'CLAUDE.md'));
     write('build-artifact.bin',Buffer.from('excluded artifact'));
     write('libzune/docs/HD_ARTWORK_HANDOFF_2026-10-22.md','private session notes\n'); write('docs/PUBLIC_GUIDE.md','public\n');
+    write('libzune/docs/PUBLIC_API.md','public\n'); write('libzune/docs/TOC.md','HD_ARTWORK_HANDOFF_2026-10-22.md\nPUBLIC_API.md\n');
+    write('libzune/tools/update-toc.mjs',"import fs from 'node:fs';import path from 'node:path';import {fileURLToPath} from 'node:url';\n"
+        +"const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');\n"
+        +"fs.writeFileSync(path.join(root,'docs/TOC.md'),fs.readdirSync(path.join(root,'docs')).filter(n=>n!=='TOC.md').sort().join('\\n')+'\\n');\n");
     for(const dir of [source,path.join(source,'libzune')]) execFileSync('git',['init','-q',dir]);
     const run=(name,...flags)=>spawnSync(process.execPath,[path.join(source,'tools/export-public-source.mjs'),path.join(root,name),...flags],{encoding:'utf8'});
     let r=run('clean');check(r.status===0,'clean snapshot exports successfully');
@@ -30,6 +34,8 @@ try {
     check(fs.existsSync(path.join(clean,'libzune/src/plain.c')),'libzune source included as ordinary files');
     check(!fs.existsSync(path.join(clean,'libzune/docs/HD_ARTWORK_HANDOFF_2026-10-22.md'))&&fs.existsSync(path.join(clean,'docs/PUBLIC_GUIDE.md'))
           &&fs.readFileSync(path.join(clean,'PUBLIC_SOURCE.md'),'utf8').includes('handoff notes'),'private session handoff notes omitted and noted');
+    check(fs.readFileSync(path.join(clean,'libzune/docs/TOC.md'),'utf8')==='PUBLIC_API.md\n'
+          &&fs.readFileSync(path.join(source,'libzune/docs/TOC.md'),'utf8').includes('HANDOFF'),'libzune docs index rebuilt without the handoff notes; private index untouched');
     check(fs.readFileSync(path.join(clean,'src/library/TmdbClient.cpp'),'utf8').includes('private-provider-token'),'approved provider defaults retained in public copy');
     check(fs.readFileSync(path.join(source,'src/library/TmdbClient.cpp'),'utf8').includes('private-provider-token'),'private provider default untouched');
     check(fs.lstatSync(path.join(clean,'CLAUDE.md')).isFile(),'safe internal symlink materialized');
